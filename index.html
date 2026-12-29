@@ -52,6 +52,13 @@ canvas{display:block;position:fixed;left:0;top:0}
 #camBtn svg{display:block;opacity:.95;width:58%;height:58%}
 #camBtn span{font-size:clamp(6.5px,1.05vmin,9px);letter-spacing:1.2px;opacity:.85;font-weight:600;line-height:1}
 
+#refBtn{right:calc(var(--edge) + var(--sr));
+  top:calc(var(--edge) + var(--st) + clamp(48px,14vmin,66px) + 8px);
+  width:clamp(42px,12.5vmin,60px);height:clamp(42px,12.5vmin,60px);
+  font-family:var(--font);font-size:clamp(7px,1.15vmin,9.5px);font-weight:700;
+  letter-spacing:1.1px;opacity:.55}
+#refBtn.on{opacity:1;background:rgba(120,190,220,.30);border-color:rgba(190,235,255,.80)}
+
 /* joystick, bottom-left */
 #stick{position:absolute;left:calc(var(--edge) + var(--sl));bottom:calc(var(--edge) + var(--sb));
   width:var(--stick);height:var(--stick);border-radius:50%;
@@ -123,13 +130,26 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffe
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Math.max(1, Math.sqrt(1.2e6 / (W * H)))));
 renderer.setSize(W, H);
 function fit() {
-  if (P.get('w')) return;
+  if (P.get('w')) { sizeReflection(W, H); return; }
   const w = Math.max(1, Math.round(innerWidth)), h = Math.max(1, Math.round(innerHeight));
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,
     Math.max(1, Math.sqrt(1.2e6 / (w * h)))));
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  sizeReflection(w, h);
+}
+function sizeReflection(w, h) {
+  const rw = Math.max(2, Math.round(w * 0.5)), rh = Math.max(2, Math.round(h * 0.5));
+  if (REFL.rt && REFL.rt.width === rw && REFL.rt.height === rh) return;
+  if (REFL.rt) REFL.rt.dispose();
+  REFL.rt = new THREE.WebGLRenderTarget(rw, rh, { depthBuffer: true, stencilBuffer: false });
+  REFL.rt.texture.colorSpace = THREE.SRGBColorSpace;
+  REFL.rt.texture.minFilter = THREE.LinearFilter;
+  REFL.rt.texture.magFilter = THREE.LinearFilter;
+  REFL.w = rw; REFL.h = rh;
+  MIRROR_U.tRefl.value = REFL.rt.texture;
+  MIRROR_U.uRes.value.set(rw, rh);
 }
 addEventListener('resize', () => fit());
 addEventListener('orientationchange', () => { fit(); setTimeout(fit, 180); setTimeout(fit, 600); });
@@ -572,6 +592,46 @@ const GLASS = new THREE.MeshStandardMaterial({ map: WIN_MAP, roughnessMap: WIN_R
   roughness: 1.0, metalness: 0.92, envMapIntensity: 2.6, color: 0xffffff });
 const WINGEO = new THREE.PlaneGeometry(1, 1);
 
+/* ---------------------------------------------------- mirror glass (towers)
+   Tall buildings are one material: metal, near-zero roughness, strong
+   environment response, plus a real reflection of what is on screen. */
+const REFL = { rt: null, cam: new THREE.PerspectiveCamera(50, 1, 1, 40000),
+  enabled: true, w: 2, h: 2, strength: 0 };
+const MIRROR_U = { tRefl: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
+  uReflW: { value: 0 } };
+/* curtain-wall banding: fine horizontal mullions so a mirror tower reads as a
+   glass tower and not a coloured slab */
+const MIRROR_MAP = (() => {
+  const W = 8, H = 256, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 64; i++) {
+    const y = Math.round(i * H / 64);
+    g.fillStyle = 'rgba(58,66,74,0.55)'; g.fillRect(0, y, W, 2);
+    g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(0, y + 2, W, 1);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4; return t;
+})();
+const MIRROR = new THREE.MeshStandardMaterial({ color: 0x93a8ba, map: MIRROR_MAP,
+  metalness: 1.0, roughness: 0.10, envMapIntensity: 2.4 });
+MIRROR.onBeforeCompile = (sh) => {
+  sh.uniforms.tRefl = MIRROR_U.tRefl;
+  sh.uniforms.uRes = MIRROR_U.uRes;
+  sh.uniforms.uReflW = MIRROR_U.uReflW;
+  sh.fragmentShader = 'uniform sampler2D tRefl;\nuniform vec2 uRes;\nuniform float uReflW;\n' + sh.fragmentShader;
+  sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>',
+    '#include <dithering_fragment>\n' +
+    'if (uReflW > 0.002) {\n' +
+    '  vec2 suv = gl_FragCoord.xy / uRes;\n' +
+    '  vec3 rr = texture2D(tRefl, suv).rgb;\n' +
+    '  float lum = dot(rr, vec3(0.299, 0.587, 0.114));\n' +
+    '  gl_FragColor.rgb = mix(gl_FragColor.rgb, rr, uReflW * clamp(lum * 1.5 + 0.20, 0.0, 0.92));\n' +
+    '}');
+};
+const TALL_MIN_H = 26.0;   /* ~8 storeys */
+
 const nearChunks = new Map();
 const CHUNK_R = 900;
 function buildChunk(c) {
@@ -581,12 +641,13 @@ function buildChunk(c) {
   const V = new THREE.Vector3(), SC = new THREE.Vector3(), C = new THREE.Color();
 
   /* pass 1: how many of each */
-  let nConc = 0, nPaint = 0, nWin = 0;
+  let nConc = 0, nPaint = 0, nMirror = 0, nWin = 0;
   for (let i = 0; i < n; i++) {
     const o = (c.s + i) * 32;
     const x = houseDV.getFloat32(o, true), z = houseDV.getFloat32(o + 4, true);
     const w = houseDV.getFloat32(o + 12, true), h = houseDV.getFloat32(o + 20, true);
     const hs = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
+    if (h >= TALL_MIN_H) { nMirror++; continue; }
     if (hs < 0.42) nConc++; else nPaint++;
     const st = Math.max(1, Math.min(4, Math.round(h / 3.3)));
     nWin += st * (w > 11 ? 2 : 1) * 2;
@@ -598,7 +659,8 @@ function buildChunk(c) {
   const conc = nConc ? new THREE.InstancedMesh(HGEO, WALL_CONCRETE, nConc) : null;
   const paint = nPaint ? new THREE.InstancedMesh(HGEO, WALL_PAINT, nPaint) : null;
   const win = nWin ? new THREE.InstancedMesh(WINGEO, GLASS, nWin) : null;
-  let ic = 0, ip = 0, iw = 0, wTot = 0;
+  const mir = nMirror ? new THREE.InstancedMesh(HGEO, MIRROR, nMirror) : null;
+  let ic = 0, ip = 0, iw = 0, wTot = 0, im2 = 0;
 
   for (let i = 0; i < n; i++) {
     const o = (c.s + i) * 32;
@@ -611,6 +673,13 @@ function buildChunk(c) {
     E.set(0, yaw, 0); Q.setFromEuler(E);
     V.set(x, fl - 0.6, z); SC.set(w, h, d);
     M.compose(V, Q, SC);
+    if (h >= TALL_MIN_H) {
+      mir.setMatrixAt(im2, M);
+      const sh2 = Math.min(1, 0.55 + h / 260);
+      C.setRGB(0.62 * sh2 + 0.12, 0.70 * sh2 + 0.14, 0.80 * sh2 + 0.16);
+      mir.setColorAt(im2, C); im2++;
+      continue;
+    }
     C.setRGB(Math.pow(r, 1.9), Math.pow(g, 1.9), Math.pow(b, 1.9));
     if (hs < 0.42) { conc.setMatrixAt(ic, M); conc.setColorAt(ic, C); ic++; }
     else { paint.setMatrixAt(ip, M); paint.setColorAt(ip, C); ip++; }
@@ -645,11 +714,12 @@ function buildChunk(c) {
   }
 
   const group = { parts: [], cx: c.cx, cz: c.cz, windows: iw };
-  for (const im of [conc, paint, win]) {
+  for (const im of [conc, paint, win, mir]) {
     if (!im) continue;
     if (im === conc) im.count = ic;
     else if (im === paint) im.count = ip;
-    else im.count = iw;
+    else if (im === win) im.count = iw;
+    else im.count = im2;
     im.instanceMatrix.needsUpdate = true;
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.castShadow = false;
@@ -709,6 +779,72 @@ function refreshFar(px, pz, force) {
   }
   farMesh.instanceMatrix.needsUpdate = true;
 }
+/* the tallest buildings, used to aim the single planar reflection pass */
+const TALL = [];
+{
+  const nAll = world.counts.houses;
+  for (let i = 0; i < nAll; i++) {
+    const o = i * 32;
+    const h = houseDV.getFloat32(o + 20, true);
+    if (h < TALL_MIN_H) continue;
+    TALL.push({ x: houseDV.getFloat32(o, true), z: houseDV.getFloat32(o + 4, true),
+      yaw: houseDV.getFloat32(o + 8, true), w: houseDV.getFloat32(o + 12, true),
+      d: houseDV.getFloat32(o + 16, true), h: h, fl: houseDV.getFloat32(o + 28, true) });
+  }
+}
+
+const _rp = new THREE.Vector3(), _rn = new THREE.Vector3(), _rt = new THREE.Vector3();
+let reflFrame = 0;
+function updateReflection() {
+  if (!REFL.rt || !REFL.enabled) { MIRROR_U.uReflW.value = 0; return; }
+  /* nearest mirror tower in front of the camera and close enough to matter */
+  let best = null, bestD = 1500 * 1500;
+  const cp = camera.position;
+  for (const t of TALL) {
+    const dx = t.x - cp.x, dz = t.z - cp.z, d2 = dx * dx + dz * dz;
+    if (d2 > bestD) continue;
+    if (t.h < 60 && d2 > 700 * 700) continue;
+    bestD = d2; best = t;
+  }
+  if (!best) { MIRROR_U.uReflW.value = 0; return; }
+  const dist = Math.sqrt(bestD);
+  const fade = Math.max(0, Math.min(1, 1 - (dist - 150) / 900));
+  if (fade <= 0.01) { MIRROR_U.uReflW.value = 0; return; }
+
+  /* mirror the camera about the tower's facade plane */
+  const ca = Math.cos(best.yaw), sa = Math.sin(best.yaw);
+  _rn.set(sa, 0, ca).normalize();
+  if (_rn.x * (cp.x - best.x) + _rn.z * (cp.z - best.z) < 0) _rn.multiplyScalar(-1);
+  _rp.set(best.x, best.fl + best.h * 0.5, best.z);
+  camera.getWorldDirection(_rt);
+  const target = _rt.multiplyScalar(120).add(cp);
+
+  const refl = (v, out) => {
+    const d = v.dot(_rn);
+    return out.copy(v).addScaledVector(_rn, -2 * (d - _rp.dot(_rn)));
+  };
+  const tmp = new THREE.Vector3();
+  refl(cp, tmp);
+  REFL.cam.position.copy(tmp);
+  refl(target, tmp);
+  REFL.cam.up.set(0, 1, 0);
+  REFL.cam.lookAt(tmp);
+  REFL.cam.fov = camera.fov; REFL.cam.aspect = camera.aspect;
+  REFL.cam.near = camera.near; REFL.cam.far = camera.far;
+  REFL.cam.updateProjectionMatrix();
+
+  /* the mirror surfaces must not be in their own reflection */
+  const hidden = [];
+  for (const grp of nearChunks.values())
+    for (const m of grp.parts) if (m.material === MIRROR && m.visible) { m.visible = false; hidden.push(m); }
+  renderer.setRenderTarget(REFL.rt);
+  renderer.clear();
+  renderer.render(scene, REFL.cam);
+  renderer.setRenderTarget(null);
+  for (const m of hidden) m.visible = true;
+  MIRROR_U.uReflW.value = 0.75 * fade;
+}
+
 world.chunks.forEach(c => {
   c.cx = WB.minx + (c.ix + 0.5) * world.chunk;
   c.cz = WB.minz + (c.iz + 0.5) * world.chunk;
@@ -1118,6 +1254,15 @@ document.getElementById('camBtn').addEventListener('click', e => {
   G.camMode = G.camMode ? 0 : 1;
 });
 
+const refBtn = document.getElementById('refBtn');
+function setReflections(on) {
+  REFL.enabled = on;
+  refBtn.classList.toggle('on', on);
+  if (!on) MIRROR_U.uReflW.value = 0;
+}
+refBtn.addEventListener('click', e => { e.preventDefault(); setReflections(!REFL.enabled); });
+if (P.get('ref') === '0') setReflections(false);
+
 addEventListener('keydown', e => {
   if (e.repeat) return;
   const k = e.key.toLowerCase();
@@ -1155,6 +1300,7 @@ function loop() {
   const dt = Math.min(0.05, clock.getDelta());
   if (G.started) { update(dt); updateHud(dt); }
   if (G.started && (++frameNo % 6) === 0) updateChunks(false);
+  if ((frameNo & 1) === 0) updateReflection();
   renderer.render(scene, camera);
 }
 
@@ -1220,6 +1366,7 @@ window.__ready = true;
       <circle cx="12" cy="13.1" r="3.3"/>
     </svg><span>VIEW</span>
   </button>
+  <button id="refBtn" class="rnd on" aria-label="الانعكاسات">REF</button>
   <div id="stick"><div id="knob"></div></div>
   <div id="acts">
     <button id="flap" class="btn rnd">FLAP</button>
