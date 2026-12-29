@@ -911,10 +911,61 @@ const FALCON = (() => {
     g.beginPath(); g.moveTo(64, 12); g.lineTo(64, 498); g.stroke();
     return c;
   }
+  function wingTexture() {
+    /* v: 0 = leading edge (canvas bottom) .. 1 = trailing edge (canvas top) */
+    const W = 1024, H = 256, c = mkCanvas(W, H), g = c.getContext('2d');
+    const grad = g.createLinearGradient(0, H, 0, 0);
+    grad.addColorStop(0.00, '#463323');
+    grad.addColorStop(0.18, '#5d452c');
+    grad.addColorStop(0.55, '#77593a');
+    grad.addColorStop(0.82, '#93754e');
+    grad.addColorStop(1.00, '#a98a62');
+    g.fillStyle = grad; g.fillRect(0, 0, W, H);
+    for (let x = 0; x < W * 0.74; x += 17) {
+      const u = x / W;
+      const rows = u < 0.40 ? 4 : 3;
+      for (let r = 0; r < rows; r++) {
+        const y0 = 14 + r * (H - 28) / rows, hh = (H - 28) / rows;
+        g.beginPath();
+        g.moveTo(x, y0);
+        g.quadraticCurveTo(x + 8, y0 + hh * 1.05, x + 17, y0);
+        g.closePath();
+        g.fillStyle = 'rgba(48,33,20,0.13)'; g.fill();
+        g.strokeStyle = 'rgba(36,25,14,0.36)'; g.lineWidth = 1.6; g.stroke();
+      }
+    }
+    for (let i = 0; i < 2600; i++) {
+      g.fillStyle = 'rgba(34,23,13,' + (0.04 + Math.random() * 0.07).toFixed(2) + ')';
+      g.fillRect(Math.random() * W, Math.random() * H, 1 + Math.random() * 3, 1 + Math.random() * 5);
+    }
+    for (let i = 0; i < 10; i++) {
+      const u0 = 0.615 + i * 0.038;
+      const x0 = u0 * W, len = H * (0.92 - i * 0.045);
+      g.beginPath();
+      g.moveTo(x0 - 18, H - 6);
+      g.quadraticCurveTo(x0 + 6, H - len * 0.55, x0 + 22, H - len);
+      g.lineTo(x0 + 40, H - len * 0.90);
+      g.quadraticCurveTo(x0 + 34, H - len * 0.50, x0 + 20, H - 2);
+      g.closePath();
+      g.fillStyle = 'rgba(38,27,17,0.28)'; g.fill();
+      g.strokeStyle = 'rgba(24,16,9,0.62)'; g.lineWidth = 2.2; g.stroke();
+    }
+    g.strokeStyle = 'rgba(226,214,190,0.26)'; g.lineWidth = 1.3;
+    for (let i = 0; i < 10; i++) {
+      const u0 = 0.615 + i * 0.038, x0 = u0 * W, len = H * (0.92 - i * 0.045);
+      g.beginPath(); g.moveTo(x0 + 2, H - len * 0.42); g.lineTo(x0 + 27, H - len * 0.90); g.stroke();
+    }
+    g.fillStyle = 'rgba(30,21,13,0.30)'; g.fillRect(0, 0, W * 0.82, 15);
+    g.fillStyle = 'rgba(24,16,9,0.72)'; g.fillRect(0, H - 5, W, 5);
+    return c;
+  }
+
+  const wingTex = texOf(wingTexture(), 1, 1);
+  wingTex.wrapS = wingTex.wrapT = THREE.ClampToEdgeWrapping;
   const plumaTex = texOf(plumageTexture(), 1, 1);
   const cardTex = texOf(cardTexture(), 1, 1);
   cardTex.wrapS = cardTex.wrapT = THREE.ClampToEdgeWrapping;
-  const wingMat = new THREE.MeshStandardMaterial({ map: plumaTex, roughness: 0.7, side: THREE.DoubleSide, envMapIntensity: 0.8 });
+  const wingMat = new THREE.MeshStandardMaterial({ map: wingTex, roughness: 0.7, side: THREE.DoubleSide, envMapIntensity: 0.8 });
   const cardMat = new THREE.MeshStandardMaterial({ map: cardTex, transparent: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.66, envMapIntensity: 0.8 });
   const backMat = new THREE.MeshStandardMaterial({ map: plumaTex, color: 0x8a7452, roughness: 0.72, envMapIntensity: 0.6 });
   const covertMat = new THREE.MeshStandardMaterial({ color: 0xa3835c, roughness: 0.9, side: THREE.DoubleSide, envMapIntensity: 0.5 });
@@ -922,99 +973,183 @@ const FALCON = (() => {
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x2e2620, roughness: 0.7, envMapIntensity: 0.4 });
   const beakMat = new THREE.MeshStandardMaterial({ color: 0x8a7a5e, roughness: 0.55, envMapIntensity: 0.6 });
 
-  const SPAN = 0.56, SWEEP = 0.19, ROOT_CHORD = 0.27;
-  const lead = (t) => [t * SPAN, 0.090 * t * t, -SWEEP * t * t];
-  const chord = (t) => ROOT_CHORD * Math.pow(1 - t, 0.62) + 0.048 * (1 - t) + 0.030;
+  /* proportions: body ~0.42 long, span 0.46 each side, so the wingspan is
+     about 2.2 x body length and the root chord is a third of the body */
+  const SPAN = 0.46, SWEEP = 0.062;
+  const chord = (t) => 0.185 - 0.055 * t - 0.100 * t * t;
 
-  function cardGeo(bx, by, bz, len, wid, ang) {
-    const g = new THREE.PlaneGeometry(wid, len);
-    const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(-Math.PI / 2, 0, Math.PI + ang));
-    m.setPosition(bx + Math.sin(ang) * len * 0.48, by, bz + Math.cos(ang) * len * 0.48);
-    g.applyMatrix4(m);
-    return g;
+  /* wing section, walked around a closed loop: rounded leading edge, cambered
+     top, thin trailing edge, slight undercamber. Gives the wing real thickness
+     so it never reads as a plane from any angle. */
+  const SECT = [
+    [0.02, 0.075], [0.14, 0.115], [0.40, 0.095], [0.70, 0.045], [1.00, 0.003],
+    [0.70, -0.028], [0.40, -0.058], [0.14, -0.048]
+  ];
+  const WSEG = 16, WS = SECT.length;
+
+  function bendWing(w, amp) {
+    const g = w.userData.geo;
+    const pos = g.attributes.position.array;
+    const step = SPAN / WSEG;
+    let x = 0, y = 0;
+    for (let i = 0; i <= WSEG; i++) {
+      const t = i / WSEG;
+      const th = amp * (0.15 + 0.85 * Math.pow(t, 1.6));
+      if (i > 0) { x += step * Math.cos(th); y += step * Math.sin(th); }
+      let c = chord(t);
+      if (t > 0.60) c *= 1 - 0.13 * Math.sin((t - 0.60) * Math.PI * 7.5);
+      const ct = Math.cos(th);
+      for (let j = 0; j < WS; j++) {
+        const cf = SECT[j][0], yo = SECT[j][1];
+        const k = (i * WS + j) * 3;
+        pos[k] = x;
+        pos[k + 1] = y + c * yo * ct;
+        pos[k + 2] = -SWEEP * t * t + c * cf;
+      }
+    }
+    g.attributes.position.needsUpdate = true;
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
   }
 
   function makeWing(sign) {
     const w = new THREE.Group();
     w.userData.sign = sign;
-    const SEG = 14, pos = [], uv = [], idx = [];
-    for (let i = 0; i <= SEG; i++) {
-      const t = i / SEG;
-      const [x, y, z] = lead(t);
-      const c = chord(t);
-      pos.push(x, y, z);
-      pos.push(x, y - 0.012 * (1 - t) - 0.003, z + c);
-      uv.push(t, 1); uv.push(t, 0);
-      if (i < SEG) { const k = i * 2; idx.push(k, k + 1, k + 3, k, k + 3, k + 2); }
-    }
+    const nv = (WSEG + 1) * WS;
+    const pos = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = [];
+    for (let i = 0; i <= WSEG; i++)
+      for (let j = 0; j < WS; j++) {
+        const k = i * WS + j;
+        uv[k * 2] = i / WSEG; uv[k * 2 + 1] = SECT[j][0];
+        if (i < WSEG) {
+          const j2 = (j + 1) % WS;
+          const a0 = i * WS + j, b0 = i * WS + j2, c0 = (i + 1) * WS + j, d0 = (i + 1) * WS + j2;
+          idx.push(a0, c0, b0, b0, c0, d0);
+        }
+      }
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setIndex(idx); g.computeVertexNormals();
-    w.add(new THREE.Mesh(g, wingMat));
-
-    const covs = [], cards = [];
-    for (let i = 0; i < 16; i++) {
-      const t = 0.04 + (i / 15) * 0.90;
-      const [x, y, z] = lead(t);
-      const c = chord(t);
-      covs.push(cardGeo(x, y + 0.004, z + c * 0.20, 0.055 + 0.02 * t, 0.055, 0.06 + 0.10 * t));
-    }
-    for (let i = 0; i < 10; i++) {
-      const t = 0.10 + (i / 9) * 0.66;
-      const [x, y, z] = lead(t);
-      const c = chord(t);
-      covs.push(cardGeo(x, y + 0.002, z + c * 0.50, 0.070 + 0.02 * t, 0.058, 0.08 + 0.12 * t));
-    }
-    for (let i = 0; i < 8; i++) {
-      const t = 0.58 + (i / 7) * 0.42;
-      const [x, y, z] = lead(t);
-      const c = chord(t);
-      const len = 0.170 + 0.080 * (i / 7);
-      cards.push(cardGeo(x, y - 0.006, z + c * 0.42, len, 0.080, 0.08 + 0.17 * (i / 7)));
-    }
-    w.add(new THREE.Mesh(mergeGeometries(covs, false), covertMat));
-    w.add(new THREE.Mesh(mergeGeometries(cards, false), cardMat));
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    const m = new THREE.Mesh(g, wingMat);
+    m.frustumCulled = false;
+    w.add(m);
+    w.userData.geo = g;
+    w.position.set(0, 0.020, -0.055);
+    bendWing(w, 0.12);
     w.scale.x = sign;
     return w;
   }
 
+  /* -------------------------------------------------------------- body
+     A coarse control cage smoothed through a cubic spline and baked once into
+     a 34 x 32 grid: short deep body, wide chest, short neck, big head. */
+  const bodyMat = new THREE.MeshStandardMaterial({ map: plumaTex, roughness: 0.66,
+    envMapIntensity: 0.85, side: THREE.DoubleSide });
+
+  function crv(p0, p1, p2, p3, t) {
+    const t2 = t * t, t3 = t2 * t;
+    return 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
+      + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+  }
+  function bodyGeo() {
+    const CP = [
+      [0.190, 0.009, 0.009, 0.012],
+      [0.150, 0.030, 0.027, 0.008],
+      [0.095, 0.046, 0.044, 0.001],
+      [0.030, 0.054, 0.062, -0.006],
+      [-0.028, 0.056, 0.071, -0.011],
+      [-0.076, 0.041, 0.052, -0.004],
+      [-0.100, 0.021, 0.024, 0.006],
+      [-0.120, 0.018, 0.021, 0.013],
+      [-0.138, 0.030, 0.031, 0.021],
+      [-0.158, 0.040, 0.039, 0.026],
+      [-0.180, 0.034, 0.032, 0.028],
+      [-0.196, 0.019, 0.018, 0.026],
+      [-0.206, 0.009, 0.009, 0.023]
+    ];
+    const NV = 34, NU = 32, n = CP.length;
+    const pos = [], uv = [], idx = [];
+    const at = (k) => CP[Math.max(0, Math.min(n - 1, k))];
+    for (let vi = 0; vi < NV; vi++) {
+      const f = (vi / (NV - 1)) * (n - 1);
+      const i0 = Math.max(0, Math.min(n - 2, Math.floor(f)));
+      const fr = f - i0;
+      const z = crv(at(i0 - 1)[0], at(i0)[0], at(i0 + 1)[0], at(i0 + 2)[0], fr);
+      const rx = crv(at(i0 - 1)[1], at(i0)[1], at(i0 + 1)[1], at(i0 + 2)[1], fr);
+      const ry = crv(at(i0 - 1)[2], at(i0)[2], at(i0 + 1)[2], at(i0 + 2)[2], fr);
+      const cy = crv(at(i0 - 1)[3], at(i0)[3], at(i0 + 1)[3], at(i0 + 2)[3], fr);
+      for (let ui = 0; ui < NU; ui++) {
+        const th = (ui / NU) * Math.PI * 2;
+        const cx = Math.cos(th), sy = Math.sin(th);
+        const flat = sy < 0 ? 0.90 : 1.0;
+        pos.push(rx * cx, cy + ry * sy * flat, z);
+        uv.push(ui / NU, vi / (NV - 1));
+      }
+    }
+    for (let vi = 0; vi < NV - 1; vi++)
+      for (let ui = 0; ui < NU; ui++) {
+        const a0 = vi * NU + ui, b0 = vi * NU + (ui + 1) % NU;
+        idx.push(a0, a0 + NU, b0, b0, a0 + NU, b0 + NU);
+      }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return g;
+  }
+  const BGEO = bodyGeo();
+
   function makeBody() {
     const b = new THREE.Group();
-    const sph = new THREE.SphereGeometry(1, 20, 14);
-    const groups = new Map(), tail = [];
-    const put = (mat, geo) => { if (!groups.has(mat)) groups.set(mat, []); groups.get(mat).push(geo); };
-    const add = (mat, x, y, z, sx, sy, sz) => {
+    b.add(new THREE.Mesh(BGEO, bodyMat));
+    const extra = [];
+    const sph = new THREE.SphereGeometry(1, 10, 7);
+    const addS = (mat, x, y, z, sx, sy, sz) => {
       const g = sph.clone();
       g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
         new THREE.Quaternion(), new THREE.Vector3(sx, sy, sz)));
-      put(mat, g);
+      extra.push([mat, g]);
     };
-    add(backMat, 0, 0, 0.02, 0.048, 0.042, 0.168);
-    add(backMat, 0, 0.002, 0.150, 0.030, 0.028, 0.058);
-    add(creamMat, 0, -0.024, -0.020, 0.040, 0.022, 0.080);
-    add(backMat, 0, 0.016, -0.128, 0.030, 0.028, 0.048);
-    add(backMat, 0, 0.030, -0.152, 0.030, 0.030, 0.036);
-    add(darkMat, 0, 0.041, -0.170, 0.026, 0.019, 0.028);
-    add(creamMat, 0, 0.023, -0.178, 0.022, 0.016, 0.020);
-    const beakG = new THREE.ConeGeometry(0.012, 0.034, 8);
-    beakG.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(0, 0.028, -0.212),
+    for (const s of [-1, 1]) addS(darkMat, s * 0.031, 0.036, -0.170, 0.0100, 0.0100, 0.0110);
+    /* peregrine malar stripe: dark wedge under and behind each eye */
+    for (const s of [-1, 1]) addS(darkMat, s * 0.030, 0.019, -0.179, 0.0070, 0.0130, 0.0115);
+    addS(creamMat, 0, 0.014, -0.207, 0.0105, 0.0095, 0.0080);
+    const beakG = new THREE.ConeGeometry(0.0135, 0.048, 10);
+    beakG.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(0, 0.022, -0.228),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)), new THREE.Vector3(1, 1, 1)));
-    put(beakMat, beakG);
+    extra.push([beakMat, beakG]);
     for (const s of [-1, 1]) {
-      add(darkMat, s * 0.024, 0.032, -0.172, 0.008, 0.008, 0.010);
-      add(darkMat, s * 0.020, 0.016, -0.178, 0.007, 0.011, 0.008);
+      const foot = new THREE.BoxGeometry(0.015, 0.032, 0.050);
+      foot.applyMatrix4(new THREE.Matrix4().compose(
+        new THREE.Vector3(s * 0.019, -0.047, 0.072),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0.30, 0, 0)),
+        new THREE.Vector3(1, 1, 1)));
+      extra.push([darkMat, foot]);
+      for (let ti = 0; ti < 3; ti++) {
+        const toe = new THREE.ConeGeometry(0.0058, 0.032, 6);
+        toe.applyMatrix4(new THREE.Matrix4().compose(
+          new THREE.Vector3(s * (0.012 + ti * 0.006), -0.054, 0.080 + ti * 0.003),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(1.95, 0, 0)),
+          new THREE.Vector3(1, 1, 1)));
+        extra.push([beakMat, toe]);
+      }
     }
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 6 - 0.5) * 0.58;
-      const g2 = new THREE.PlaneGeometry(0.070, 0.225);
+    for (const s of [-1, 1]) addS(covertMat, s * 0.042, 0.020, -0.014, 0.024, 0.015, 0.050);
+    const byMat = new Map();
+    for (const [mat, g] of extra) { if (!byMat.has(mat)) byMat.set(mat, []); byMat.get(mat).push(g); }
+    for (const [mat, list] of byMat) b.add(new THREE.Mesh(mergeGeometries(list, false), mat));
+    const tail = [];
+    for (let i = 0; i < 5; i++) {
+      const a2 = (i / 4 - 0.5) * 0.42;
+      const g2 = new THREE.PlaneGeometry(0.052, 0.175);
       g2.applyMatrix4(new THREE.Matrix4().compose(
-        new THREE.Vector3(Math.sin(a) * 0.092, 0.006, 0.150 + Math.cos(a) * 0.092),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2 + 0.07, 0, Math.PI + a)),
+        new THREE.Vector3(Math.sin(a2) * 0.055, 0.006, 0.135 + Math.cos(a2) * 0.075),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2 + 0.05, 0, Math.PI + a2)),
         new THREE.Vector3(1, 1, 1)));
       tail.push(g2);
     }
-    for (const [mat, list] of groups) b.add(new THREE.Mesh(mergeGeometries(list, false), mat));
     b.add(new THREE.Mesh(mergeGeometries(tail, false), cardMat));
     return b;
   }
@@ -1028,16 +1163,15 @@ const FALCON = (() => {
   const fpWings = [makeWing(1), makeWing(-1)];
   const fp = new THREE.Group();
   fp.add(...fpWings);
-  const fpBody = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), backMat);
-  fpBody.scale.set(0.046, 0.036, 0.115);
-  fpBody.position.set(0, -0.012, 0.075);
+  const fpBody = new THREE.Mesh(BGEO, bodyMat);
+  fpBody.position.set(0, -0.010, 0.070);
   fp.add(fpBody);
 
   fp.visible = false;
   camera.add(fp);
   scene.add(camera);
 
-  return { bird, fp, birdWings, fpWings };
+  return { bird, fp, birdWings, fpWings, bend: bendWing };
 })();
 
 /* ---------------------------------------------------------------- game */
@@ -1142,16 +1276,16 @@ function updateRig(dt) {
   if (G.flapT > 0) { const ph = (1 - G.flapT / 0.55) * Math.PI * 2; a = Math.sin(ph) * 0.82 + 0.14; }
   else if (IN.dive) a = -0.30;
   else a = 0.12 + Math.sin(G.t * 1.7) * 0.055;
-  for (const w of RIG.birdWings) w.rotation.z = a * w.userData.sign;
-  for (const w of RIG.fpWings) w.rotation.z = a * w.userData.sign;
+  for (const w of RIG.birdWings) RIG.bend(w, a);
+  for (const w of RIG.fpWings) RIG.bend(w, a);
 
   if (G.camMode === 0) {
     RIG.bird.visible = true; RIG.fp.visible = false;
     tmpE.set(G.pitch * 0.55, G.yaw, 0);
     tmpBack.set(0, 0, 1).applyEuler(tmpE);
-    const goalX = G.pos.x + tmpBack.x * 1.8;
-    const goalY = G.pos.y + tmpBack.y * 1.8 + 0.92;
-    const goalZ = G.pos.z + tmpBack.z * 1.8;
+    const goalX = G.pos.x + tmpBack.x * 2.05;
+    const goalY = G.pos.y + tmpBack.y * 2.05 + 1.02;
+    const goalZ = G.pos.z + tmpBack.z * 2.05;
     const k = dt > 0 ? 1 - Math.exp(-9 * dt) : 1;
     camPos.x += (goalX - camPos.x) * k;
     camPos.y += (goalY - camPos.y) * k;
@@ -1298,9 +1432,15 @@ let frameNo = 0;
 function loop() {
   requestAnimationFrame(loop);
   const dt = Math.min(0.05, clock.getDelta());
-  if (G.started) { update(dt); updateHud(dt); }
+  if (G.started && !window.__paused) { update(dt); updateHud(dt); }
   if (G.started && (++frameNo % 6) === 0) updateChunks(false);
   if ((frameNo & 1) === 0) updateReflection();
+  if (window.__lockRel) {
+    const L = window.__lockRel;
+    camera.position.set(G.pos.x + L[0], G.pos.y + L[1], G.pos.z + L[2]);
+    camera.lookAt(G.pos.x + (L[4] || 0), G.pos.y + (L[3] || 0), G.pos.z + (L[5] || 0));
+    camera.updateMatrixWorld();
+  }
   renderer.render(scene, camera);
 }
 
@@ -1327,6 +1467,11 @@ window.__dbg = () => {
   return { cam: camera.position.toArray(), ground: g, chunks: arr.slice(0, 4), first: arr.length };
 };
 window.__start = startGame;
+window.__flapNow = () => { flapReq = true; };
+window.__pause = (v) => { window.__paused = !!v; };
+window.__lock = (a) => { window.__lockRel = a || null; };
+window.__near = (v) => { camera.near = v; camera.updateProjectionMatrix(); };
+window.__t = (v) => { G.t = v; };
 window.__goto = (x, z, agl, yaw, pitch) => {
   G.pos.set(x, groundAt(x, z) + agl, z);
   G.yaw = yaw; G.pitch = pitch === undefined ? -0.05 : pitch;
