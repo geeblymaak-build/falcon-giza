@@ -59,6 +59,14 @@ canvas{display:block;position:fixed;left:0;top:0}
   letter-spacing:0;opacity:.55;line-height:1.15}
 #refBtn.on{opacity:1;background:rgba(120,190,220,.30);border-color:rgba(190,235,255,.80)}
 
+/* time of day, left edge */
+#times{position:absolute;left:calc(var(--edge) + var(--sl));top:33%;
+  display:flex;flex-direction:column;gap:8px;pointer-events:none;z-index:6}
+#times .rnd{position:static;width:var(--sm);height:var(--sm);
+  font-family:var(--font);font-weight:700;letter-spacing:0;
+  font-size:calc(var(--sm) * .205);opacity:.60;line-height:1.1}
+#times .rnd.on{opacity:1;background:rgba(255,236,196,.34);border-color:rgba(255,240,210,.85)}
+
 /* joystick, bottom-left */
 #stick{position:absolute;left:calc(var(--edge) + var(--sl));bottom:calc(var(--edge) + var(--sb));
   width:var(--stick);height:var(--stick);border-radius:50%;
@@ -200,41 +208,83 @@ const skyVert = `varying vec3 vDir;
 void main(){ vDir = normalize((modelMatrix*vec4(position,1.0)).xyz);
  gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`;
 function skyFrag(tm) {
-  return `varying vec3 vDir; uniform vec3 uSun;
+  return `varying vec3 vDir;
+uniform vec3 uSun;
+uniform float uSunI;
+uniform float uNight;
+
+const float PI = 3.141592653589793;
+const float HR = 8000.0;
+const float HM = 1200.0;
+const vec3  BR = vec3(5.8e-6, 13.5e-6, 33.1e-6);
+const float BM = 21e-6;
 
 void main(){
   vec3 d = normalize(vDir);
-  float h = d.y;
-  vec3 zenith = vec3(0.105,0.225,0.445);
-  vec3 upper  = vec3(0.300,0.430,0.620);
-  vec3 horiz  = vec3(0.960,0.760,0.545);
-  vec3 col = mix(horiz, upper, smoothstep(0.0,0.30,h));
-  col = mix(col, zenith, smoothstep(0.22,0.95,h));
-  float dust = exp(-abs(h)*30.0);
-  col = mix(col, vec3(0.905,0.720,0.520), dust*0.78);
-  col = mix(col, vec3(0.800,0.700,0.590), smoothstep(0.004,-0.05,h));
-  float sd = max(dot(d,uSun),0.0);
-  col += vec3(1.0,0.62,0.33)*pow(sd,6.0)*0.34;
-  col += vec3(1.0,0.80,0.55)*pow(sd,220.0)*1.0;
-  col += vec3(1.0,0.90,0.76)*pow(sd,4200.0)*16.0;
+  float mu = dot(d, uSun);
+  float sinEl = max(uSun.y, 0.0) + 0.035;
+  /* optical depth of the whole atmosphere along the sun ray */
+  vec3 sunT0 = exp(-(BR * (HR / sinEl) + BM * (HM / sinEl)));
+
+  /* Rayleigh and Mie phase functions */
+  float pR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+  float g = 0.76;
+  float pM = 3.0 / (8.0 * PI) * ((1.0 - g * g) * (1.0 + mu * mu)) /
+             ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
+
+  /* single scatter: six samples up the view ray, plane-parallel atmosphere */
+  const int N = 6;
+  float tmax = 90000.0 / max(d.y, 0.030);
+  float ds = tmax / float(N);
+  float tauR = 0.0, tauM = 0.0;
+  vec3 col = vec3(0.0);
+  for (int i = 0; i < N; i++) {
+    float t = ds * (float(i) + 0.5);
+    float h = max(200.0 + t * d.y, 0.0);
+    float dR = exp(-h / HR) * ds;
+    float dM = exp(-h / HM) * ds;
+    vec3 sunT = sunT0 * (0.30 + 0.70 * exp(-h / HR));
+    vec3 tr = exp(-(BR * tauR + BM * tauM));
+    col += (BR * dR * pR + BM * dM * pM) * tr * sunT;
+    tauR += dR; tauM += dM;
+  }
+  col *= uSunI;
+
+  /* cheap multiple-scattering fill: the blue zenith and the warm haze a
+     single-scatter integral alone cannot give at twilight */
+  float dayF = smoothstep(-0.22, 0.10, uSun.y);
+  col += vec3(0.072, 0.140, 0.300) * dayF * (0.42 + 0.58 * smoothstep(-0.05, 0.70, d.y));
+  col += vec3(0.430, 0.180, 0.062) * dayF * (0.34 + 0.66 * (1.0 - smoothstep(0.06, 0.55, uSun.y))) * pow(1.0 - smoothstep(-0.02, 0.26, d.y), 2.6);
+
+  /* night sky and the sun disc */
+  col += vec3(0.008, 0.014, 0.032) * uNight;
+  col += sunT0 * uSunI * 0.09 * pow(max(mu, 0.0), 900.0);
+  col += sunT0 * 42.0 * smoothstep(0.99955, 0.99994, mu);
+
   ${tm ? 'gl_FragColor = vec4(col,1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>' : 'gl_FragColor = vec4(col,1.0);'}
 }`;
 }
-const skyU = { uSun: { value: sunDir } };
+const skyU = { uSun: { value: sunDir }, uSunI: { value: 15.0 }, uNight: { value: 0.0 } };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(24000, 40, 24),
   new THREE.ShaderMaterial({ uniforms: skyU, vertexShader: skyVert, fragmentShader: skyFrag(true),
     side: THREE.BackSide, depthWrite: false, fog: false }));
 sky.frustumCulled = false;
 scene.add(sky);
 
+let buildEnv = () => {};
 {
   const es = new THREE.Scene();
   es.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 20),
     new THREE.ShaderMaterial({ uniforms: skyU, vertexShader: skyVert, fragmentShader: skyFrag(false),
       side: THREE.BackSide, depthWrite: false })));
-  const pm = new THREE.PMREMGenerator(renderer);
-  scene.environment = pm.fromScene(es, 0, 1, 200).texture;
-  pm.dispose();
+  buildEnv = () => {
+    const pm = new THREE.PMREMGenerator(renderer);
+    const t = pm.fromScene(es, 0, 1, 200).texture;
+    if (scene.environment) scene.environment.dispose();
+    scene.environment = t;
+    pm.dispose();
+  };
+  buildEnv();
 }
 
 const sun = new THREE.DirectionalLight(0xffe2c2, 3.5);
@@ -247,7 +297,86 @@ sun.shadow.bias = -0.0006; sun.shadow.normalBias = 2.5;
 scene.add(sun);
 sun.target.position.set(-250, 40, -350);
 scene.add(sun.target);
-scene.add(new THREE.HemisphereLight(0xbcd2ea, 0xd8bb92, 0.42));
+const hemi = new THREE.HemisphereLight(0xbcd2ea, 0xd8bb92, 0.42);
+scene.add(hemi);
+
+/* ------------------------------------------------------------ time of day
+   One atmosphere model, two consumers: the sky shader integrates it per
+   pixel, and this JS copy gives the fog, the sun colour and the ambient the
+   same light, so the distance blends into the horizon instead of a grey
+   band. Rayleigh plus Mie, single scatter, six samples. */
+const ATM = { BR: [5.8e-6, 13.5e-6, 33.1e-6], BM: 21e-6, HR: 8000, HM: 1200 };
+function sunTransmittance(el) {
+  const s = Math.max(Math.sin(el), 0.035);
+  return ATM.BR.map(b => Math.exp(-(b * ATM.HR / s + ATM.BM * ATM.HM / s)));
+}
+const _hdir = new THREE.Vector3();
+function horizonColour(sd) {
+  _hdir.set(sd.x, 0.035, sd.z).normalize();
+  const mu = _hdir.dot(sd);
+  const sinEl = Math.max(sd.y, 0) + 0.035;
+  const sunT0 = ATM.BR.map(b => Math.exp(-(b * ATM.HR / sinEl + ATM.BM * ATM.HM / sinEl)));
+  const pR = 3 / (16 * Math.PI) * (1 + mu * mu);
+  const g = 0.76;
+  const pM = 3 / (8 * Math.PI) * ((1 - g * g) * (1 + mu * mu)) /
+             ((2 + g * g) * Math.pow(1 + g * g - 2 * g * mu, 1.5));
+  const N = 6, ds = 90000 / 0.035 / N;
+  let tauR = 0, tauM = 0;
+  const out = [0, 0, 0];
+  for (let i = 0; i < N; i++) {
+    const h = Math.max(200 + ds * (i + 0.5) * _hdir.y, 0);
+    const dR = Math.exp(-h / ATM.HR) * ds;
+    const dM = Math.exp(-h / ATM.HM) * ds;
+    for (let c = 0; c < 3; c++) {
+      const sunT = sunT0[c] * (0.30 + 0.70 * Math.exp(-h / ATM.HR));
+      const tr = Math.exp(-(ATM.BR[c] * tauR + ATM.BM * tauM));
+      out[c] += (ATM.BR[c] * dR * pR + ATM.BM * dM * pM) * tr * sunT;
+    }
+    tauR += dR; tauM += dM;
+  }
+  const dayF = Math.min(1, Math.max(0, (sd.y + 0.22) / 0.32));
+  const df = dayF * dayF * (3 - 2 * dayF);
+  out[0] += 0.072 * df * 0.42 + 0.430 * df;
+  out[1] += 0.140 * df * 0.42 + 0.180 * df;
+  out[2] += 0.300 * df * 0.42 + 0.062 * df;
+  return out;
+}
+const TIMES = {
+  day:     { el: 46, az: 218, sunI: 4.0, expo: 0.80, hemi: 0.18, night: 0.0, fog: 0.92, fogD: 0.000030 },
+  maghrib: { el: 3.2, az: 252, sunI: 3.2, expo: 1.00, hemi: 0.30, night: 0.0, fog: 1.00, fogD: 0.000055 },
+  night:   { el: -9, az: 252, sunI: 0.35, expo: 1.55, hemi: 0.12, night: 1.0, fog: 1.00, fogD: 0.000045 }
+};
+let TIME_NAME = 'maghrib';
+function setTimeOfDay(name) {
+  const T = TIMES[name] || TIMES.maghrib;
+  TIME_NAME = name;
+  const el = THREE.MathUtils.degToRad(T.el), az = THREE.MathUtils.degToRad(T.az);
+  sunDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
+  skyU.uSunI.value = T.sunI;
+  skyU.uNight.value = T.night;
+  const st = sunTransmittance(el);
+  sun.color.setRGB(st[0], st[1], st[2]);
+  sun.intensity = 3.6 * Math.pow(Math.max(0, Math.sin(el)) + 0.02, 0.55);
+  sun.position.copy(sunDir).multiplyScalar(6000);
+  hemi.intensity = T.hemi;
+  hemi.color.setRGB(0.40 + 0.38 * st[0], 0.42 + 0.32 * st[1], 0.34 + 0.26 * st[2]);
+  const hc = horizonColour(sunDir);
+  scene.fog.color.setRGB(hc[0] * T.fog, hc[1] * T.fog, hc[2] * T.fog);
+  scene.fog.density = T.fogD;
+  renderer.toneMappingExposure = T.expo;
+  buildEnv();
+  if (typeof FALCON_SET_AMBIENT === 'function') FALCON_SET_AMBIENT(name);
+  const mi = name === 'day' ? 1.35 : name === 'maghrib' ? 0.55 : 0.14;
+  MONU_MATS.forEach(m2 => { m2.emissiveIntensity = mi; });
+  const ids = { day: 'tDay', maghrib: 'tMaghrib', night: 'tNight' };
+  for (const k in ids) {
+    const el2 = document.getElementById(ids[k]);
+    if (el2) el2.classList.toggle('on', k === name);
+  }
+}
+let FALCON_SET_AMBIENT = null;
+const MONU_MATS = [];
+
 
 /* --------------------------------------------------------------- assets */
 const meta = await (await fetch('meta.json')).json();
@@ -482,8 +611,12 @@ scene.add(pyrGroup);
     }
   }
   const geo = new THREE.BoxGeometry(1, 1, 1);
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86,
-    metalness: 0.0, envMapIntensity: 0.40 });
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 3).fill(1), 3));
+  /* limestone: warm, matte, almost no environment response, so the courses
+     read as stone under any sky instead of picking up a blue glass sheen */
+  const mat = new THREE.MeshStandardMaterial({ color: 0xd9c39c, roughness: 0.97,
+    metalness: 0.0, envMapIntensity: 0.10, vertexColors: true,
+    emissive: 0x7d6a48, emissiveIntensity: 1.35 });
   const im = new THREE.InstancedMesh(geo, mat, list.length);
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
@@ -491,7 +624,7 @@ scene.add(pyrGroup);
     V.set(b.x, b.y, b.z); SC.set(b.sx, b.sy, b.sz);
     M.compose(V, Q, SC);
     im.setMatrixAt(i, M);
-    C.setRGB(0.50 * b.v, 0.45 * b.v, 0.34 * b.v);
+    C.setRGB(1.02 * b.v, 0.94 * b.v, 0.76 * b.v);
     im.setColorAt(i, C);
   }
   im.instanceMatrix.needsUpdate = true;
@@ -499,6 +632,7 @@ scene.add(pyrGroup);
   im.frustumCulled = false;
   pyrGroup.add(im);
   pyrGroup.userData.count = list.length;
+  MONU_MATS.push(mat);
 }
 
 /* -------------------------------------------------------------- sphinx */
@@ -553,14 +687,21 @@ function houseGeo() {
   return mergeGeometries(parts, false);
 }
 const HGEO = houseGeo();
+/* instanceColor only reaches the diffuse term when the material has vertex
+   colours, so give the box a white colour attribute and switch it on below:
+   that is what brings the sand and plaster colours back. */
+{
+  const n = HGEO.attributes.position.count;
+  HGEO.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+}
 
 /* PBR wall materials: bare concrete is matte and slightly grey, painted plaster
    is smoother and picks up a little sky. Houses are split between them by a
    stable per-house hash so one block never reads as one material. */
 const WALL_CONCRETE = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95,
-  metalness: 0.0, envMapIntensity: 0.52 });
+  metalness: 0.0, envMapIntensity: 0.20, vertexColors: true });
 const WALL_PAINT = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.56,
-  metalness: 0.0, envMapIntensity: 0.88 });
+  metalness: 0.0, envMapIntensity: 0.30, vertexColors: true });
 
 /* window: one quad carrying a painted frame, a dark glass pane and a mullion.
    The roughness map makes the frame matte and the pane mirror-smooth, so the
@@ -633,6 +774,29 @@ MIRROR.onBeforeCompile = (sh) => {
     '  gl_FragColor.rgb = mix(gl_FragColor.rgb, rr, uReflW * clamp(lum * 1.5 + 0.20, 0.0, 0.92));\n' +
     '}');
 };
+/* limestone: the plateau monuments are stone, not curtain wall. Warm sandy
+   courses, high roughness, no metalness, no reflection at all. */
+const STONE_MAP = (() => {
+  const W = 8, H = 256, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#d8c39c'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 26; i++) {
+    const y = Math.round(i * H / 26);
+    g.fillStyle = 'rgba(122,101,70,0.20)'; g.fillRect(0, y, W, 3);
+    g.fillStyle = 'rgba(255,246,224,0.20)'; g.fillRect(0, y + 3, W, 2);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+})();
+const STONE = new THREE.MeshStandardMaterial({ color: 0xd7c19a, map: STONE_MAP,
+  roughness: 0.95, metalness: 0.0, envMapIntensity: 0.16, vertexColors: true,
+  emissive: 0x6b5a3e, emissiveIntensity: 1.05 });
+/* the Giza plateau monuments sit inside a kilometre of Khufu, and anything with
+   a footprint wider than 80 m is a monument too, not an office block */
+MONU_MATS.push(STONE);
+const isMonument = (x, z, w, d) => (x * x + z * z) < 950 * 950 || (w > 80 && d > 80);
+
 const TALL_MIN_H = 26.0;   /* ~8 storeys */
 
 const nearChunks = new Map();
@@ -644,12 +808,14 @@ function buildChunk(c) {
   const V = new THREE.Vector3(), SC = new THREE.Vector3(), C = new THREE.Color();
 
   /* pass 1: how many of each */
-  let nConc = 0, nPaint = 0, nMirror = 0, nWin = 0;
+  let nConc = 0, nPaint = 0, nMirror = 0, nWin = 0, nStone = 0;
   for (let i = 0; i < n; i++) {
     const o = (c.s + i) * 32;
     const x = houseDV.getFloat32(o, true), z = houseDV.getFloat32(o + 4, true);
     const w = houseDV.getFloat32(o + 12, true), h = houseDV.getFloat32(o + 20, true);
+    const dd = houseDV.getFloat32(o + 16, true);
     const hs = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
+    if (isMonument(x, z, w, dd)) { nStone++; continue; }
     if (h >= TALL_MIN_H) { nMirror++; continue; }
     if (hs < 0.42) nConc++; else nPaint++;
     const st = Math.max(1, Math.min(4, Math.round(h / 3.3)));
@@ -663,7 +829,8 @@ function buildChunk(c) {
   const paint = nPaint ? new THREE.InstancedMesh(HGEO, WALL_PAINT, nPaint) : null;
   const win = nWin ? new THREE.InstancedMesh(WINGEO, GLASS, nWin) : null;
   const mir = nMirror ? new THREE.InstancedMesh(HGEO, MIRROR, nMirror) : null;
-  let ic = 0, ip = 0, iw = 0, wTot = 0, im2 = 0;
+  const stn = nStone ? new THREE.InstancedMesh(HGEO, STONE, nStone) : null;
+  let ic = 0, ip = 0, iw = 0, wTot = 0, im2 = 0, ist = 0;
 
   for (let i = 0; i < n; i++) {
     const o = (c.s + i) * 32;
@@ -676,6 +843,12 @@ function buildChunk(c) {
     E.set(0, yaw, 0); Q.setFromEuler(E);
     V.set(x, fl - 0.6, z); SC.set(w, h, d);
     M.compose(V, Q, SC);
+    if (isMonument(x, z, w, d)) {
+      stn.setMatrixAt(ist, M);
+      C.setRGB(0.94 + hs * 0.06, 0.88 + hs * 0.07, 0.74 + hs * 0.08);
+      stn.setColorAt(ist, C); ist++;
+      continue;
+    }
     if (h >= TALL_MIN_H) {
       mir.setMatrixAt(im2, M);
       const sh2 = Math.min(1, 0.55 + h / 260);
@@ -717,11 +890,12 @@ function buildChunk(c) {
   }
 
   const group = { parts: [], cx: c.cx, cz: c.cz, windows: iw };
-  for (const im of [conc, paint, win, mir]) {
+  for (const im of [conc, paint, win, mir, stn]) {
     if (!im) continue;
     if (im === conc) im.count = ic;
     else if (im === paint) im.count = ip;
     else if (im === win) im.count = iw;
+    else if (im === stn) im.count = ist;
     else im.count = im2;
     im.instanceMatrix.needsUpdate = true;
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
@@ -750,6 +924,7 @@ for (let i = 0; i < FAR_N; i++) {
 }
 const farMesh = (() => {
   const geo = new THREE.BoxGeometry(1, 1, 1);
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 3).fill(1), 3));
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95,
     metalness: 0.0, envMapIntensity: 0.34 });
   const im = new THREE.InstancedMesh(geo, mat, FAR_N);
@@ -1524,11 +1699,13 @@ const FALCON = (() => {
   camera.add(fp);
   scene.add(camera);
 
-  return { bird, fp, birdWings, fpWings, span: SPAN, bend: bendWing, quality: setFeatherQuality, featherCount: () => FEATHER_MESHES.reduce((n, m) => n + m.userData.fullCount, 0) };
+  return { setAmbient: (n) => { featherMat.emissiveIntensity = n === 'night' ? 2.1 : n === 'maghrib' ? 1.45 : 1.0; },
+    bird, fp, birdWings, fpWings, span: SPAN, bend: bendWing, quality: setFeatherQuality, featherCount: () => FEATHER_MESHES.reduce((n, m) => n + m.userData.fullCount, 0) };
 })();
 
 /* ---------------------------------------------------------------- game */
 const RIG = FALCON;
+FALCON_SET_AMBIENT = (n) => RIG.setAmbient(n);
 RIG.bird.rotation.order = 'YXZ';
 RIG.bird.visible = true;
 RIG.fp.visible = false;
@@ -2095,6 +2272,25 @@ window.__fps = (ms) => new Promise(res => {
     else res(+(n / ((performance.now() - t0) / 1000)).toFixed(1)); })();
 });
 window.__resize = (w, h) => { renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.render(scene, camera); };
+window.__tallTower = () => {
+  let best = null;
+  scene.traverse(o => {
+    if (o.isInstancedMesh && o.material === MIRROR) {
+      const a = o.instanceMatrix.array;
+      for (let i = 0; i < o.count; i++) {
+        const sy = a[i * 16 + 5];
+        if (!best || sy > best.h) best = { x: a[i * 16 + 12], y: a[i * 16 + 13], z: a[i * 16 + 14], h: sy };
+      }
+    }
+  });
+  return best;
+};
+window.__time = (n) => setTimeOfDay(n);
+window.__timeName = () => TIME_NAME;
+document.getElementById('tDay').addEventListener('click', e => { e.preventDefault(); setTimeOfDay('day'); });
+document.getElementById('tMaghrib').addEventListener('click', e => { e.preventDefault(); setTimeOfDay('maghrib'); });
+document.getElementById('tNight').addEventListener('click', e => { e.preventDefault(); setTimeOfDay('night'); });
+setTimeOfDay('maghrib');
 window.__ready = true;
 </script>
 <div id="ui">
@@ -2109,6 +2305,11 @@ window.__ready = true;
     </svg><span>منظور</span>
   </button>
   <button id="refBtn" class="rnd on" aria-label="الانعكاسات">انعكاس</button>
+  <div id="times">
+    <button id="tDay" class="rnd">نهار</button>
+    <button id="tMaghrib" class="rnd on">مغرب</button>
+    <button id="tNight" class="rnd">ليل</button>
+  </div>
   <div id="stick"><div id="knob"></div></div>
   <div id="acts">
     <button id="flap" class="btn rnd">رفرفة</button>
