@@ -213,7 +213,6 @@ function geoFromBuffer(buf, nVerts) {
   return g;
 }
 const chunkMeshes = [];
-const bMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 const rMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 async function loadChunks(manifestPath, mat, maxDist) {
   const man = await (await fetch(manifestPath)).json();
@@ -323,61 +322,92 @@ function groundAt(x, z) {
   return heights[jj * T.nx + ii];
 }
 
-meta.pyramids.forEach((p, k) => {
-  const big = p.height > 50;
-  const steps = big ? 26 : 12;
-  const topFrac = big ? (p.hx > 80 ? 0.045 : 0.06) : 0.12;
-  const g = pyramidGeometry(p.hx, p.hz, p.height, topFrac, steps, TINT);
-  const mesh = new THREE.Mesh(g, stoneMat);
-  const base = groundAt(p.cx, p.cz) - 2.0;
-  mesh.position.set(p.cx, base, p.cz);
-  mesh.rotation.y = p.rot;
-  mesh.castShadow = true; mesh.receiveShadow = true;
-  scene.add(mesh);
-  // Khafre keeps its polished casing cap
-  if (Math.abs(p.height - 136) < 3) {
-    const capH = 17;
-    const f = 1 - (1 - capH / p.height) * (1 - topFrac);
-    const cg = pyramidGeometry(p.hx * f * 1.012, p.hz * f * 1.012, capH, 0.06, 1, new THREE.Color(0xe6d6b2));
-    const cap = new THREE.Mesh(cg, capMat);
-    cap.position.set(p.cx, base + p.height - capH, p.cz);
-    cap.rotation.y = p.rot;
-    cap.castShadow = true; cap.receiveShadow = true;
-    scene.add(cap);
+/* ---------------------------------------------------------- pyramid courses */
+const pyrGroup = new THREE.Group();
+scene.add(pyrGroup);
+{
+  const rnd = (() => { let s = 987654321; return () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff; })();
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(0, 0, 0, 'YXZ');
+  const V = new THREE.Vector3(), SC = new THREE.Vector3(), C = new THREE.Color();
+  const list = [];
+  for (const p of meta.pyramids) {
+    const base = groundAt(p.cx, p.cz) - 2.0;
+    const courses = Math.max(5, Math.round(p.height / 2.4));
+    const chh = p.height / courses;
+    const topFrac = p.height > 50 ? (p.hx > 80 ? 0.045 : 0.06) : 0.12;
+    const bl = Math.max(3.0, Math.min(13.0, p.height / 11));
+    const ca = Math.cos(p.rot), sa = Math.sin(p.rot);
+    for (let i = 0; i < courses; i++) {
+      const t0 = i / courses, t1 = (i + 1) / courses;
+      const f0 = t0 <= 0 ? 1 : 1 - t0 * (1 - topFrac);
+      const ax = p.hx * f0, az = p.hz * f0;
+      const y = base + p.height * t0 + chh * 0.5;
+      const th = 2.4;
+      const faces = [
+        { n: [1, 0], ax: ax, az: az, along: az, sx: th, sz: 0 },
+        { n: [-1, 0], ax: ax, az: az, along: az, sx: th, sz: 0 },
+        { n: [0, 1], ax: ax, az: az, along: ax, sx: 0, sz: th },
+        { n: [0, -1], ax: ax, az: az, along: ax, sx: 0, sz: th }
+      ];
+      for (const f of faces) {
+        const halfLen = f.along;
+        const nb = Math.max(1, Math.round(2 * halfLen / bl));
+        const seg = 2 * halfLen / nb;
+        for (let b = 0; b < nb; b++) {
+          const s0 = -halfLen + (b + 0.5) * seg;
+          let lx, lz, sx, sz;
+          if (f.n[0] !== 0) { lx = f.n[0] * (ax - th * 0.5); lz = s0; sx = th; sz = seg * 0.97; }
+          else { lx = s0; lz = f.n[1] * (az - th * 0.5); sx = seg * 0.97; sz = th; }
+          const jx = (rnd() - 0.5) * 0.28, jz = (rnd() - 0.5) * 0.28;
+          list.push({ x: p.cx + lx * ca + lz * sa + jx, y: y, z: p.cz - lx * sa + lz * ca + jz,
+            sx: sx, sy: chh * 0.94, sz: sz, rot: p.rot, v: 0.86 + rnd() * 0.10 });
+        }
+      }
+    }
   }
-});
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const im = new THREE.InstancedMesh(geo, mat, list.length);
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    E.set(0, b.rot, 0); Q.setFromEuler(E);
+    V.set(b.x, b.y, b.z); SC.set(b.sx, b.sy, b.sz);
+    M.compose(V, Q, SC);
+    im.setMatrixAt(i, M);
+    C.setRGB(0.50 * b.v, 0.45 * b.v, 0.34 * b.v);
+    im.setColorAt(i, C);
+  }
+  im.instanceMatrix.needsUpdate = true;
+  im.castShadow = true; im.receiveShadow = true;
+  im.frustumCulled = false;
+  pyrGroup.add(im);
+  pyrGroup.userData.count = list.length;
+}
 
 /* -------------------------------------------------------------- sphinx */
 if (meta.sphinx) {
   const S = meta.sphinx;
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshLambertMaterial({ color: 0xc6ad84, map: STONE_TEX });
-  const sphere = new THREE.SphereGeometry(1, 22, 14);
-  const sphGeos = [];
-  const add = (geo, mat, x, y, z, sx, sy, sz, rz = 0) => {
-    const c = geo.clone();
-    c.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, rz)), new THREE.Vector3(sx, sy, sz)));
-    sphGeos.push(c);
+  const bodyMat = new THREE.MeshLambertMaterial({ color: 0xc2a97f, map: STONE_TEX });
+  const parts = [];
+  const box = (sx, sy, sz, x, y, z, rz) => {
+    const b = new THREE.BoxGeometry(sx, sy, sz);
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, rz || 0)), new THREE.Vector3(1, 1, 1));
+    b.applyMatrix4(m); parts.push(b);
   };
-  // local +X is east; length 75 m, width 19 m, height 20 m
-  add(new THREE.BoxGeometry(78, 2.6, 21), bodyMat, 2, 1.3, 0, 1, 1, 1);
-  add(sphere, bodyMat, -17, 6.6, 0, 15, 5.4, 5.2);
-  add(sphere, bodyMat, -4, 6.9, 0, 16, 5.8, 5.4);
-  add(sphere, bodyMat, 9, 7.2, 0, 12, 6.0, 5.4);
-  add(sphere, bodyMat, 17.5, 8.2, 0, 9.0, 6.4, 5.2);
-  add(sphere, bodyMat, 20, 10.2, 0, 6.0, 5.4, 4.6);
-  for (const s of [-1, 1]) {
-    add(sphere, bodyMat, 26, 4.2, s * 5.6, 12, 2.4, 2.4);
-    add(new THREE.BoxGeometry(9, 2.2, 5.0), bodyMat, 35.5, 3.2, s * 5.6, 1, 1, 1);
-  }
-  add(sphere, bodyMat, 19.5, 12.0, 0, 5.2, 5.0, 4.3);
-  add(sphere, bodyMat, 18.4, 14.6, 0, 6.2, 5.6, 5.6);
-  add(sphere, bodyMat, 22.2, 14.4, 0, 4.0, 4.7, 4.0);
-  for (const s of [-1, 1]) add(new THREE.BoxGeometry(4.8, 9.8, 2.8), bodyMat, 19.2, 9.0, s * 5.0, 1, 1, 1, -0.10);
-  add(new THREE.BoxGeometry(4.0, 8.4, 8.6), bodyMat, 14.8, 10.8, 0, 1, 1, 1, 0.12);
-  add(new THREE.BoxGeometry(9.0, 1.0, 8.8), bodyMat, 20.4, 18.2, 0, 1, 1, 1);
-  const smesh = new THREE.Mesh(mergeGeometries(sphGeos, false), bodyMat);
+  box(44, 9.5, 12.5, -12, 5.2, 0, 0);         // hindquarters and body
+  box(26, 12, 13.5, 14, 6.0, 0, 0);           // chest
+  box(10, 6, 11, 27, 3.4, 0, 0);              // front shoulders
+  box(15, 3.4, 4.8, 33, 1.7, -3.9, 0);        // left foreleg
+  box(15, 3.4, 4.8, 33, 1.7, 3.9, 0);         // right foreleg
+  box(6.5, 2.4, 5.6, 41, 1.2, -3.9, 0);       // left paw
+  box(6.5, 2.4, 5.6, 41, 1.2, 3.9, 0);        // right paw
+  box(9, 8.5, 8.5, 17, 12.5, 0, 0);           // head block
+  box(12, 4.0, 12.5, 16.5, 9.4, 0, 0);        // nemes flare
+  box(4.5, 2.2, 3.0, 22.2, 12.6, 0, 0);       // face
+  box(2.2, 1.6, 2.4, 23.8, 11.4, 0, 0);       // muzzle
+  const smesh = new THREE.Mesh(mergeGeometries(parts, false), bodyMat);
   smesh.castShadow = true; smesh.receiveShadow = true;
   g.add(smesh);
   g.position.set(S.cx, groundAt(S.cx, S.cz) - 0.5, S.cz);
@@ -385,7 +415,107 @@ if (meta.sphinx) {
   scene.add(g);
 }
 
-await loadChunks('buildings.json', bMat, 8000);
+/* ------------------------------------------------------------ the world */
+const world = await (await fetch('world.json')).json();
+const houseBuf = await (await fetch('houses.bin')).arrayBuffer();
+const blockBuf = await (await fetch('blocks.bin')).arrayBuffer();
+const houseDV = new DataView(houseBuf), blockDV = new DataView(blockBuf);
+const WB = world.extent;
+
+function houseGeo() {
+  const parts = [];
+  const base = new THREE.BoxGeometry(1, 1, 1);
+  base.applyMatrix4(new THREE.Matrix4().makeTranslation(0, 0.5, 0));
+  parts.push(base);
+  const lip = new THREE.BoxGeometry(1.07, 0.035, 1.07);
+  lip.applyMatrix4(new THREE.Matrix4().makeTranslation(0, 1.0, 0));
+  parts.push(lip);
+  const room = new THREE.BoxGeometry(0.46, 0.13, 0.42);
+  room.applyMatrix4(new THREE.Matrix4().makeTranslation(0.14, 1.07, 0.12));
+  parts.push(room);
+  return mergeGeometries(parts, false);
+}
+const HGEO = houseGeo();
+const houseMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+
+const nearChunks = new Map();
+const CHUNK_R = 900;
+function buildChunk(c) {
+  const n = c.n;
+  const im = new THREE.InstancedMesh(HGEO, houseMat, n);
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(0, 0, 0, 'YXZ');
+  const V = new THREE.Vector3(), SC = new THREE.Vector3(), C = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    const o = (c.s + i) * 32;
+    const x = houseDV.getFloat32(o, true), z = houseDV.getFloat32(o + 4, true);
+    const yaw = houseDV.getFloat32(o + 8, true), w = houseDV.getFloat32(o + 12, true);
+    const d = houseDV.getFloat32(o + 16, true), h = houseDV.getFloat32(o + 20, true);
+    const r = houseDV.getUint8(o + 24) / 255, g = houseDV.getUint8(o + 25) / 255, b = houseDV.getUint8(o + 26) / 255;
+    const fl = houseDV.getFloat32(o + 28, true);
+    E.set(0, yaw, 0); Q.setFromEuler(E);
+    V.set(x, fl - 0.6, z); SC.set(w, h, d);
+    M.compose(V, Q, SC);
+    im.setMatrixAt(i, M);
+    C.setRGB(r * r, g * g, b * b); im.setColorAt(i, C);
+  }
+  im.instanceMatrix.needsUpdate = true;
+  if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  im.castShadow = false; im.receiveShadow = true; im.frustumCulled = false;
+  im.userData = { cx: c.cx, cz: c.cz };
+  scene.add(im);
+  nearChunks.set(c.ix + '_' + c.iz, im);
+  return im;
+}
+
+/* far LOD: one box per block, single instanced mesh, near ones collapsed */
+const FAR_N = world.counts.blocks;
+const farBox = new Float32Array(FAR_N * 8);
+for (let i = 0; i < FAR_N; i++) {
+  const o = i * 29;
+  farBox[i * 8] = blockDV.getFloat32(o, true);
+  farBox[i * 8 + 1] = blockDV.getFloat32(o + 4, true);
+  farBox[i * 8 + 2] = blockDV.getFloat32(o + 8, true);
+  farBox[i * 8 + 3] = blockDV.getFloat32(o + 12, true);
+  farBox[i * 8 + 4] = blockDV.getFloat32(o + 16, true);
+  farBox[i * 8 + 5] = blockDV.getFloat32(o + 20, true);
+}
+const farMesh = (() => {
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const im = new THREE.InstancedMesh(geo, mat, FAR_N);
+  const C = new THREE.Color();
+  for (let i = 0; i < FAR_N; i++) {
+    const o = i * 29;
+    C.setRGB(Math.pow(blockDV.getUint8(o + 24) / 255, 2), Math.pow(blockDV.getUint8(o + 25) / 255, 2), Math.pow(blockDV.getUint8(o + 26) / 255, 2));
+    im.setColorAt(i, C);
+  }
+  if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  im.frustumCulled = false;
+  im.receiveShadow = true;
+  scene.add(im);
+  return im;
+})();
+let farBuilt = false;
+function refreshFar(px, pz, force) {
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), V = new THREE.Vector3(), SC = new THREE.Vector3();
+  const R2 = 810 * 810;
+  for (let i = 0; i < FAR_N; i++) {
+    const x = farBox[i * 8], z = farBox[i * 8 + 1];
+    const dx = x - px, dz = z - pz;
+    const near = dx * dx + dz * dz < R2;
+    V.set(x, farBox[i * 8 + 5] - 0.6 + farBox[i * 8 + 4] * 0.5, z);
+    if (near) SC.set(0.001, 0.001, 0.001); else SC.set(farBox[i * 8 + 2], farBox[i * 8 + 4], farBox[i * 8 + 3]);
+    M.compose(V, Q, SC);
+    farMesh.setMatrixAt(i, M);
+  }
+  farMesh.instanceMatrix.needsUpdate = true;
+}
+world.chunks.forEach(c => {
+  c.cx = WB.minx + (c.ix + 0.5) * world.chunk;
+  c.cz = WB.minz + (c.iz + 0.5) * world.chunk;
+});
+
+
 await loadChunks('roads.json', rMat, 15000);
 
 /* ---------------------------------------------------------------- falcon */
@@ -711,8 +841,10 @@ function updateRig(dt) {
 
 /* ------------------------------------------------------- chunk culling */
 let lastCull = new THREE.Vector3(1e9, 0, 1e9);
+let buildBudget = 3;
+const lastFar = new THREE.Vector3(1e9, 0, 1e9);
 function updateChunks(force) {
-  if (!force && lastCull.distanceToSquared(camera.position) < 3600) return;
+  if (!force && lastCull.distanceToSquared(camera.position) < 2500) return;
   lastCull.copy(camera.position);
   const px = camera.position.x, pz = camera.position.z;
   for (const m of chunkMeshes) {
@@ -720,6 +852,24 @@ function updateChunks(force) {
     const dx = u.cx - px, dz = u.cz - pz;
     m.visible = (dx * dx + dz * dz) < (u.maxDist + u.r) * (u.maxDist + u.r);
   }
+  buildBudget = force ? 999 : 3;
+  const pend = [];
+  for (const c of world.chunks) {
+    const dx = c.cx - px, dz = c.cz - pz, d2 = dx * dx + dz * dz;
+    const key = c.ix + '_' + c.iz;
+    if (d2 < CHUNK_R * CHUNK_R) {
+      if (!nearChunks.has(key)) pend.push([d2, c]);
+    } else if (d2 > (CHUNK_R * 1.7) * (CHUNK_R * 1.7)) {
+      const m = nearChunks.get(key);
+      if (m) { scene.remove(m); m.dispose(); nearChunks.delete(key); }
+    }
+  }
+  pend.sort((a, b) => a[0] - b[0]);
+  for (let i = 0; i < pend.length && buildBudget > 0; i++) { buildChunk(pend[i][1]); buildBudget--; }
+  if (!farBuilt || lastFar.distanceToSquared(camera.position) > 250 * 250) {
+    refreshFar(px, pz, false); lastFar.copy(camera.position); farBuilt = true;
+  }
+  pyrGroup.visible = (px * px + pz * pz) < 3200 * 3200;
 }
 
 /* ------------------------------------------------------------ UI wiring */
@@ -816,14 +966,39 @@ renderer.shadowMap.autoUpdate = false;
 loop();
 
 /* ------------------------------------------------------------- debug */
+window.__dbg = () => {
+  const m = new THREE.Matrix4();
+  const arr = [];
+  for (const [k, im] of nearChunks) {
+    im.getMatrixAt(0, m);
+    arr.push({ k: k, n: im.count, pos: [m.elements[12], m.elements[13], m.elements[14]],
+      sc: [m.elements[0], m.elements[5], m.elements[10]], visible: im.visible,
+      parent: im.parent === scene });
+  }
+  const g = groundAt(camera.position.x, camera.position.z);
+  return { cam: camera.position.toArray(), ground: g, chunks: arr.slice(0, 4), first: arr.length };
+};
 window.__start = startGame;
+window.__goto = (x, z, agl, yaw, pitch) => {
+  G.pos.set(x, groundAt(x, z) + agl, z);
+  G.yaw = yaw; G.pitch = pitch === undefined ? -0.05 : pitch;
+  G.speed = 22; G.roll = 0; G.lift = 0; G.flapT = 0;
+  updateRig(8); updateChunks(true); updateHud(1); renderer.render(scene, camera);
+};
 window.__step = (dt, n) => { for (let i = 0; i < n; i++) { update(dt); updateHud(dt); } updateChunks(true); renderer.render(scene, camera); };
 window.__set = (o) => { Object.assign(G, o); updateRig(0.016); updateChunks(true); renderer.render(scene, camera); };
 window.__cam = (m) => { G.camMode = m; updateRig(0.016); renderer.render(scene, camera); };
 window.__state = () => ({ x: G.pos.x, y: G.pos.y, z: G.pos.z, agl: G.pos.y - groundAt(G.pos.x, G.pos.z),
   speed: G.speed, kmh: G.speed * 3.6, pitch: G.pitch, roll: G.roll, yaw: G.yaw, cam: G.camMode });
-window.__stats = () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles,
-  visibleChunks: chunkMeshes.filter(m => m.visible).length, totalChunks: chunkMeshes.length });
+window.__stats = () => {
+  let near = 0, nearInst = 0;
+  for (const m of nearChunks.values()) { near++; nearInst += m.count; }
+  return { calls: renderer.info.render.calls, tris: renderer.info.render.triangles,
+    nearChunks: near, nearInstances: nearInst, farInstances: FAR_N,
+    pyramidBlocks: pyrGroup.visible ? pyrGroup.userData.count : 0,
+    totalHouses: world.counts.houses, totalBlocks: world.counts.blocks,
+    roadChunks: chunkMeshes.filter(m => m.visible).length };
+};
 window.__fps = (ms) => new Promise(res => {
   let n = 0; const t0 = performance.now();
   (function f() { n++; if (performance.now() - t0 < (ms || 3000)) requestAnimationFrame(f);
