@@ -81,6 +81,9 @@ canvas{display:block;position:fixed;left:0;top:0}
   width:var(--sm);height:var(--sm);font-size:calc(var(--sm) * .215)}
 #glide{right:calc(var(--btn) * .50);bottom:calc(var(--btn) * 1.09);
   width:var(--sm);height:var(--sm);font-size:calc(var(--sm) * .20)}
+#strike{right:calc(var(--btn) * 1.46);bottom:calc(var(--btn) * 1.26);
+  width:var(--sm);height:var(--sm);font-size:calc(var(--sm) * .195);
+  background:rgba(196,110,64,.34);border-color:rgba(255,214,180,.72)}
 
 /* start screen */
 #start{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;
@@ -987,31 +990,97 @@ const FALCON = (() => {
   ];
   const WSEG = 16, WS = SECT.length;
 
-  function bendWing(w, amp) {
-    w.userData.amp = amp;
-    if (w.userData.coat) refreshWingCoat(w);
-    const g = w.userData.geo;
-    const pos = g.attributes.position.array;
+  /* ---- wing chain -------------------------------------------------------
+     Four joints per wing: shoulder, elbow, wrist, tip. The flap asks for a
+     tip position and a FABRIK solve puts the joints on the way to it, so the
+     chain is driven by IK rather than by fixed joint angles. Both the wing
+     skin and the feather coat are built from the solved chain, which is why
+     the coat follows the strike. */
+  const CH_LEN = [SPAN * 0.40, SPAN * 0.34, SPAN * 0.26];
+  const CH = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const _chSeg = new THREE.Vector3(), _chTgt = new THREE.Vector3();
+
+  function basePose(amp, i, out) {
     const step = SPAN / WSEG;
     let x = 0, y = 0;
+    for (let k = 1; k <= i; k++) {
+      const th = amp * (0.15 + 0.85 * Math.pow(k / WSEG, 1.6));
+      x += step * Math.cos(th); y += step * Math.sin(th);
+    }
+    const t = i / WSEG;
+    out.x = x; out.y = y; out.z = -SWEEP * t * t;
+    out.th = amp * (0.15 + 0.85 * Math.pow(t, 1.6));
+    out.tw = 0;
+    return out;
+  }
+
+  function chainTo(st, amp, tgt, blend, twist) {
+    for (let i = 0; i <= WSEG; i++) basePose(amp, i, st[i]);
+    if (tgt) {
+      for (let k = 0; k < 4; k++) {
+        const q = st[Math.round(k * WSEG / 3)];
+        CH[k].set(q.x, q.y, q.z);
+      }
+      _chTgt.copy(tgt);
+      const reach = CH_LEN[0] + CH_LEN[1] + CH_LEN[2];
+      if (_chTgt.length() > reach * 0.998) _chTgt.setLength(reach * 0.998);
+      for (let it = 0; it < 4; it++) {
+        CH[3].copy(_chTgt);
+        for (let k = 2; k >= 0; k--) {
+          _chSeg.copy(CH[k]).sub(CH[k + 1]);
+          const d = _chSeg.length() || 1e-6;
+          CH[k].copy(CH[k + 1]).addScaledVector(_chSeg, CH_LEN[k] / d);
+        }
+        CH[0].set(0, 0, 0);
+        for (let k = 1; k <= 3; k++) {
+          _chSeg.copy(CH[k]).sub(CH[k - 1]);
+          const d = _chSeg.length() || 1e-6;
+          CH[k].copy(CH[k - 1]).addScaledVector(_chSeg, CH_LEN[k - 1] / d);
+        }
+      }
+      for (let i = 0; i <= WSEG; i++) {
+        const u = i / WSEG, su = u * 3;
+        const seg = Math.min(2, Math.floor(su)), fr = su - seg;
+        const A = CH[seg], B = CH[seg + 1];
+        const px = A.x + (B.x - A.x) * fr, py = A.y + (B.y - A.y) * fr, pz = A.z + (B.z - A.z) * fr;
+        _chSeg.copy(B).sub(A);
+        const thc = Math.atan2(_chSeg.y, _chSeg.x);
+        const o = st[i];
+        o.x += (px - o.x) * blend;
+        o.y += (py - o.y) * blend;
+        o.z += (pz - o.z) * blend;
+        o.th += (thc - o.th) * blend;
+      }
+    }
+    if (twist) for (let i = 0; i <= WSEG; i++) st[i].tw = twist * (i / WSEG);
+  }
+
+  function bendWing(w, amp, tgt, blend, twist) {
+    const forced = !!(tgt || twist);
+    w.userData.amp = amp;
+    chainTo(w.userData.st, amp, tgt || null, blend === undefined ? 0.92 : blend, twist || 0);
+    const g = w.userData.geo;
+    const pos = g.attributes.position.array, st = w.userData.st;
     for (let i = 0; i <= WSEG; i++) {
-      const t = i / WSEG;
-      const th = amp * (0.15 + 0.85 * Math.pow(t, 1.6));
-      if (i > 0) { x += step * Math.cos(th); y += step * Math.sin(th); }
+      const sp = st[i], t = i / WSEG;
       let c = chord(t);
       if (t > 0.60) c *= 1 - 0.13 * Math.sin((t - 0.60) * Math.PI * 7.5);
-      const ct = Math.cos(th);
+      const ct = Math.cos(sp.th), sn = Math.sin(sp.th);
+      const cw = Math.cos(sp.tw), sw = Math.sin(sp.tw);
       for (let j = 0; j < WS; j++) {
         const cf = SECT[j][0], yo = SECT[j][1];
+        const py0 = c * yo, pz0 = c * cf;
+        const py = py0 * cw - pz0 * sw, pz = py0 * sw + pz0 * cw;
         const k = (i * WS + j) * 3;
-        pos[k] = x;
-        pos[k + 1] = y + c * yo * ct;
-        pos[k + 2] = -SWEEP * t * t + c * cf;
+        pos[k] = sp.x - py * sn;
+        pos[k + 1] = sp.y + py * ct;
+        pos[k + 2] = sp.z + pz;
       }
     }
     g.attributes.position.needsUpdate = true;
     g.computeVertexNormals();
     g.computeBoundingSphere();
+    if (w.userData.coat) refreshWingCoat(w, forced);
   }
 
   function makeWing(sign) {
@@ -1037,6 +1106,8 @@ const FALCON = (() => {
     m.frustumCulled = false;
     w.add(m);
     w.userData.geo = g;
+    w.userData.st = [];
+    for (let i = 0; i <= WSEG; i++) w.userData.st.push({ x: 0, y: 0, z: 0, th: 0, tw: 0 });
     w.position.set(0, 0.020, -0.055);
     w.userData.amp = 0.12;
     bendWing(w, 0.12);
@@ -1284,31 +1355,43 @@ const FALCON = (() => {
     }
     return 0.003;
   }
-  function wingPoint(t, cf, amp, outP, outN) {
-    const step = SPAN / WSEG;
-    let x = 0, y = 0;
-    const iEnd = Math.round(t * WSEG);
-    for (let i = 1; i <= iEnd; i++) {
-      const th = amp * (0.15 + 0.85 * Math.pow(i / WSEG, 1.6));
-      x += step * Math.cos(th); y += step * Math.sin(th);
-    }
-    const th = amp * (0.15 + 0.85 * Math.pow(t, 1.6));
-    const c = chord(t);
-    outP.set(x, y + c * sectTop(cf) * Math.cos(th), -SWEEP * t * t + c * cf);
-    outN.set(-Math.sin(th), Math.cos(th), 0);
+  const _wpC = new THREE.Vector3();
+  const _wst = { x: 0, y: 0, z: 0, th: 0, tw: 0 };
+  function stationAt(st, t, out) {
+    const s = Math.min(WSEG - 1e-6, Math.max(0, t * WSEG));
+    const i0 = Math.floor(s), fr = s - i0;
+    const A = st[i0], B = st[Math.min(WSEG, i0 + 1)];
+    out.x = A.x + (B.x - A.x) * fr;
+    out.y = A.y + (B.y - A.y) * fr;
+    out.z = A.z + (B.z - A.z) * fr;
+    out.th = A.th + (B.th - A.th) * fr;
+    out.tw = A.tw + (B.tw - A.tw) * fr;
+    return out;
+  }
+  function wingPoint(w, t, cf, outP, outN) {
+    const sp = stationAt(w.userData.st, t, _wst);
+    let c = chord(t);
+    if (t > 0.60) c *= 1 - 0.13 * Math.sin((t - 0.60) * Math.PI * 7.5);
+    const ct = Math.cos(sp.th), sn = Math.sin(sp.th);
+    const cw = Math.cos(sp.tw), sw = Math.sin(sp.tw);
+    const py0 = c * sectTop(cf), pz0 = c * cf;
+    const py = py0 * cw - pz0 * sw, pz = py0 * sw + pz0 * cw;
+    outP.set(sp.x - py * sn, sp.y + py * ct, sp.z + pz);
+    outN.set(-sn * cw, ct * cw, sw);
+    _wpC.set(sn * sw, -ct * sw, cw);
     return outP;
   }
-  function refreshWingCoat(w) {
+  function refreshWingCoat(w, force) {
     const im = w.userData.coat;
     if (!im) return;
     const amp = w.userData.amp;
-    if (Math.abs(amp - (im.userData.lastAmp === undefined ? 99 : im.userData.lastAmp)) < 0.004) return;
+    if (!force && Math.abs(amp - (im.userData.lastAmp === undefined ? 99 : im.userData.lastAmp)) < 0.004) return;
     im.userData.lastAmp = amp;
     const spec = _wspec.get(w);
     for (let i = 0; i < spec.length; i++) {
       const s = spec[i];
-      wingPoint(s.t, s.cf, amp, _vP, _vN);
-      _vA.set(s.ox, 0, 1).addScaledVector(_vN, s.lift).normalize();
+      wingPoint(w, s.t, s.cf, _vP, _vN);
+      _vA.copy(_wpC).addScaledVector(_vN, s.lift).normalize();
       featherMatrix(_vP.x, _vP.y, _vP.z, _vA, _vN, s.w, s.len, _m4);
       im.setMatrixAt(i, _m4);
     }
@@ -1441,7 +1524,7 @@ const FALCON = (() => {
   camera.add(fp);
   scene.add(camera);
 
-  return { bird, fp, birdWings, fpWings, bend: bendWing, quality: setFeatherQuality, featherCount: () => FEATHER_MESHES.reduce((n, m) => n + m.userData.fullCount, 0) };
+  return { bird, fp, birdWings, fpWings, span: SPAN, bend: bendWing, quality: setFeatherQuality, featherCount: () => FEATHER_MESHES.reduce((n, m) => n + m.userData.fullCount, 0) };
 })();
 
 /* ---------------------------------------------------------------- game */
@@ -1471,6 +1554,186 @@ const camPos = new THREE.Vector3();
 const camLook = new THREE.Vector3();
 const tmpBack = new THREE.Vector3(), tmpFwd = new THREE.Vector3(), tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
 
+/* ------------------------------------------------------- wing strike
+   A short anticipation, a fast sweep with the tip solved to a point in front
+   of the bird, then a recover back into the flap cycle. The near wing does
+   the work and the body rolls into the hit. */
+const STRIKE = { t: -1, wind: 0.20, sweep: 0.15, rec: 0.42, wing: 0, roll: 1, hitDone: false };
+const SW_UP = new THREE.Vector3(RIG.span * 0.70, RIG.span * 0.60, RIG.span * 0.04);
+const SW_HIT = new THREE.Vector3(RIG.span * 0.36, RIG.span * 0.02, -RIG.span * 0.80);
+const _swT = new THREE.Vector3();
+const _tipW = new THREE.Vector3(), _prevTip = new THREE.Vector3();
+let strikeReq = false, prevTipOk = false;
+
+/* ------------------------------------------------------- targets
+   Drifting balloons over the plateau. One instanced mesh, one burst. */
+const TGT_N = 14;
+const tgt = [];
+const _tm = new THREE.Matrix4(), _tcol = new THREE.Color();
+const tgtGeo = new THREE.SphereGeometry(0.24, 12, 9);
+tgtGeo.scale(1, 1.12, 1);
+const tgtMat = new THREE.MeshStandardMaterial({ roughness: 0.52, metalness: 0.02, envMapIntensity: 1.0 });
+const tgtMesh = new THREE.InstancedMesh(tgtGeo, tgtMat, TGT_N);
+tgtMesh.frustumCulled = false;
+tgtMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+scene.add(tgtMesh);
+const TGT_COLS = [[0.86, 0.30, 0.24], [0.24, 0.62, 0.68], [0.92, 0.84, 0.62], [0.60, 0.38, 0.66], [0.88, 0.60, 0.24]];
+for (let i = 0; i < TGT_N; i++) {
+  tgt.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), ph: Math.random() * 6.28, hit: false, t: 0 });
+  _tcol.setRGB(TGT_COLS[i % 5][0], TGT_COLS[i % 5][1], TGT_COLS[i % 5][2]).convertSRGBToLinear();
+  tgtMesh.setColorAt(i, _tcol);
+}
+if (tgtMesh.instanceColor) tgtMesh.instanceColor.needsUpdate = true;
+
+function placeTarget(k, near) {
+  const o = tgt[k];
+  o.hit = false; o.t = 0; o.v.set(0, 0, 0);
+  if (near) {
+    const d = 22 + Math.random() * 46;
+    const ang = G.yaw + (Math.random() - 0.5) * 1.0;
+    const cp = Math.cos(G.pitch);
+    o.p.set(G.pos.x - Math.sin(ang) * cp * d,
+            G.pos.y + Math.sin(G.pitch) * d + (Math.random() - 0.5) * 9,
+            G.pos.z - Math.cos(ang) * cp * d);
+  } else {
+    const a2 = Math.random() * Math.PI * 2, r = 240 + Math.random() * 900;
+    const x = START.x + Math.cos(a2) * r, z = START.z + Math.sin(a2) * r;
+    o.p.set(x, groundAt(x, z) + 200 + Math.random() * 150, z);
+  }
+  return o;
+}
+for (let i = 0; i < TGT_N; i++) placeTarget(i, false);
+
+/* feather burst: one Points object, pooled */
+const BN = 96;
+const bPos = new Float32Array(BN * 3), bVel = new Float32Array(BN * 3), bLife = new Float32Array(BN);
+const bGeo = new THREE.BufferGeometry();
+bGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+const bMat = new THREE.PointsMaterial({ color: 0xd9c7a4, size: 0.42, sizeAttenuation: true,
+  transparent: true, opacity: 0, depthWrite: false });
+const bPts = new THREE.Points(bGeo, bMat);
+bPts.frustumCulled = false;
+scene.add(bPts);
+let bT = 0;
+
+function spawnBurst(p) {
+  bT = 1.05;
+  for (let i = 0; i < BN; i++) {
+    bPos[i * 3] = p.x + (Math.random() - 0.5) * 0.7;
+    bPos[i * 3 + 1] = p.y + (Math.random() - 0.5) * 0.7;
+    bPos[i * 3 + 2] = p.z + (Math.random() - 0.5) * 0.7;
+    bVel[i * 3] = (Math.random() - 0.5) * 9;
+    bVel[i * 3 + 1] = Math.random() * 7 + 1;
+    bVel[i * 3 + 2] = (Math.random() - 0.5) * 9;
+    bLife[i] = 0.65 + Math.random() * 0.55;
+  }
+  bGeo.attributes.position.needsUpdate = true;
+}
+
+function updateBurst(dt) {
+  if (bT <= 0) return;
+  bT = Math.max(0, bT - dt);
+  bMat.opacity = Math.min(0.95, bT * 1.7);
+  for (let i = 0; i < BN; i++) {
+    if (bLife[i] <= 0) continue;
+    bLife[i] -= dt;
+    bVel[i * 3 + 1] -= 7 * dt;
+    bPos[i * 3] += bVel[i * 3] * dt;
+    bPos[i * 3 + 1] += bVel[i * 3 + 1] * dt;
+    bPos[i * 3 + 2] += bVel[i * 3 + 2] * dt;
+  }
+  bGeo.attributes.position.needsUpdate = true;
+}
+
+let actx = null;
+function strikeSound(kind) {
+  try {
+    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+    const t0 = actx.currentTime;
+    if (kind === 'whoosh') {
+      const n = actx.createBufferSource();
+      const buf = actx.createBuffer(1, 4096, actx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 2);
+      n.buffer = buf;
+      const f = actx.createBiquadFilter(); f.type = 'bandpass';
+      f.frequency.setValueAtTime(420, t0); f.frequency.exponentialRampToValueAtTime(1500, t0 + 0.13);
+      const g = actx.createGain(); g.gain.value = 0.16;
+      n.connect(f).connect(g).connect(actx.destination); n.start(t0);
+    } else {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(150, t0);
+      o.frequency.exponentialRampToValueAtTime(48, t0 + 0.18);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.42, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.28);
+      o.connect(g).connect(actx.destination); o.start(t0); o.stop(t0 + 0.3);
+      const n = actx.createBufferSource();
+      const buf = actx.createBuffer(1, 3072, actx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
+      n.buffer = buf;
+      const ng = actx.createGain(); ng.gain.value = 0.22;
+      n.connect(ng).connect(actx.destination); n.start(t0);
+    }
+  } catch (e) {}
+}
+
+function triggerStrike() {
+  if (STRIKE.t >= 0) return;
+  STRIKE.t = 0;
+  STRIKE.hitDone = false;
+  _swT.set(1, 0, 0).applyQuaternion(RIG.bird.quaternion);
+  const side = _swT.dot(_tipW.copy(camera.position).sub(G.pos));
+  STRIKE.wing = side >= 0 ? 0 : 1;
+  STRIKE.roll = STRIKE.wing === 0 ? -1 : 1;
+  G.speed = Math.min(66, G.speed + 5);
+  strikeSound('whoosh');
+}
+
+function checkHit(a, b) {
+  for (let i = 0; i < TGT_N; i++) {
+    const o = tgt[i];
+    if (o.hit) continue;
+    _swT.copy(b).sub(a);
+    const L2 = _swT.lengthSq() || 1e-6;
+    let u = (_tipW.copy(o.p).sub(a)).dot(_swT) / L2;
+    u = Math.max(0, Math.min(1, u));
+    _swT.multiplyScalar(u).add(a);
+    if (_swT.distanceTo(o.p) < 0.95) {
+      o.hit = true; o.t = 0;
+      o.v.copy(b).sub(a).normalize().multiplyScalar(26);
+      o.v.y += 7;
+      spawnBurst(o.p);
+      strikeSound('hit');
+    }
+  }
+}
+
+function updateTargets(dt) {
+  for (let i = 0; i < TGT_N; i++) {
+    const o = tgt[i];
+    if (o.hit) {
+      o.t += dt;
+      o.v.y -= 11 * dt;
+      o.p.addScaledVector(o.v, dt);
+      if (o.t > 3.4) placeTarget(i, true);
+    } else {
+      o.p.y += Math.sin(G.t * 0.9 + o.ph) * 0.30 * dt;
+      o.p.x += Math.sin(G.t * 0.23 + o.ph) * 0.55 * dt;
+      o.p.z += Math.cos(G.t * 0.19 + o.ph) * 0.55 * dt;
+    }
+    const sc = o.hit ? Math.max(0.15, 1 - o.t * 0.22) : 1;
+    _tm.makeScale(sc, sc, sc);
+    _tm.setPosition(o.p.x, o.p.y, o.p.z);
+    tgtMesh.setMatrixAt(i, _tm);
+  }
+  tgtMesh.instanceMatrix.needsUpdate = true;
+}
+
+
 function resetFlight() {
   G.t = 0;
   G.pos.set(START.x, groundAt(START.x, START.z) + 245, START.z);
@@ -1499,6 +1762,9 @@ function update(dt) {
     flapReq = false;
     if (G.flapCd === 0) { G.flapCd = 0.95; G.flapT = 0.55; G.speed += 4.5; }
   }
+  if (strikeReq) { strikeReq = false; triggerStrike(); }
+  updateTargets(dt);
+  updateBurst(dt);
   G.flapT = Math.max(0, G.flapT - dt);
   G.lift = G.flapT / 0.55;
 
@@ -1546,8 +1812,46 @@ function updateRig(dt) {
   if (G.flapT > 0) { const ph = (1 - G.flapT / 0.55) * Math.PI * 2; a = Math.sin(ph) * 0.82 + 0.14; }
   else if (IN.dive) a = -0.30;
   else a = 0.12 + Math.sin(G.t * 1.7) * 0.055;
-  for (const w of RIG.birdWings) RIG.bend(w, a);
+
+  /* strike clock: anticipation, sweep, recover */
+  let sTgt = null, sBlend = 0.92, sTwist = 0, sRoll = 0;
+  if (STRIKE.t >= 0 && dt < 1) {
+    STRIKE.t += dt;
+    const T = STRIKE.t, W = STRIKE.wind, SW = STRIKE.sweep, RC = STRIKE.rec;
+    if (T < W) {
+      const p2 = T / W, e = p2 * p2 * (3 - 2 * p2);
+      sTgt = _swT.copy(SW_UP); sBlend = 0.92 * e; sTwist = -0.30 * e; sRoll = 0.16 * e;
+    } else if (T < W + SW) {
+      const p2 = (T - W) / SW, e = p2 * p2 * (3 - 2 * p2);
+      sTgt = _swT.copy(SW_UP).lerp(SW_HIT, e);
+      sBlend = 1; sTwist = -0.30 + 0.62 * e; sRoll = 0.16 + 0.30 * e;
+    } else if (T < W + SW + RC) {
+      const p2 = (T - W - SW) / RC, e = 1 - Math.pow(1 - p2, 3);
+      sTgt = _swT.copy(SW_HIT); sBlend = 1 - e; sTwist = 0.32 * (1 - e); sRoll = 0.46 * (1 - e);
+    } else {
+      STRIKE.t = -1;
+    }
+  }
+  for (let i = 0; i < RIG.birdWings.length; i++) {
+    const w = RIG.birdWings[i];
+    if (sTgt && i === STRIKE.wing) RIG.bend(w, a, sTgt, sBlend, sTwist);
+    else RIG.bend(w, a);
+  }
   for (const w of RIG.fpWings) RIG.bend(w, a);
+  if (sRoll) RIG.bird.rotation.z += STRIKE.roll * sRoll;
+
+  /* the tip's world path is what the strike hits with */
+  if (STRIKE.t >= 0) {
+    RIG.bird.updateMatrixWorld(true);
+    const w = RIG.birdWings[STRIKE.wing];
+    const last = w.userData.st[w.userData.st.length - 1];
+    _tipW.set(last.x, last.y, last.z).applyMatrix4(w.matrixWorld);
+    if (prevTipOk && STRIKE.t > STRIKE.wind * 0.75) checkHit(_prevTip, _tipW);
+    _prevTip.copy(_tipW);
+    prevTipOk = true;
+  } else {
+    prevTipOk = false;
+  }
 
   if (G.camMode === 0) {
     RIG.bird.visible = true; RIG.fp.visible = false;
@@ -1652,6 +1956,7 @@ function hold(id, onDown, onUp) {
 hold('flap', () => { flapReq = true; }, () => {});
 hold('dive', () => { IN.dive = true; }, () => { IN.dive = false; });
 hold('glide', () => { IN.glide = true; }, () => { IN.glide = false; });
+hold('strike', () => { strikeReq = true; }, () => {});
 
 document.getElementById('camBtn').addEventListener('click', e => {
   e.preventDefault();
@@ -1677,6 +1982,7 @@ addEventListener('keydown', e => {
   else if (k === ' ') { flapReq = true; e.preventDefault(); }
   else if (k === 'shift') IN.dive = true;
   else if (k === 'g') IN.glide = true;
+  else if (k === 'f' || k === 'x') strikeReq = true;
   else if (k === 'v') G.camMode = G.camMode ? 0 : 1;
 });
 addEventListener('keyup', e => {
@@ -1746,6 +2052,17 @@ window.__dbg = () => {
 };
 window.__start = startGame;
 window.__flapNow = () => { flapReq = true; };
+window.__strikeNow = () => { triggerStrike(); };
+window.__strikeT = () => STRIKE.t;
+window.__targetAhead = (d) => {
+  const o = tgt[0];
+  o.hit = false; o.t = 0; o.v.set(0, 0, 0);
+  const dist = d || 1.4;
+  o.p.set(G.pos.x - Math.sin(G.yaw) * dist, G.pos.y + 0.06, G.pos.z - Math.cos(G.yaw) * dist);
+  updateTargets(0.0001);
+  return { x: o.p.x, y: o.p.y, z: o.p.z, hit: o.hit };
+};
+window.__targetState = () => tgt.map(o => ({ hit: o.hit, t: o.t }));
 window.__pause = (v) => { window.__paused = !!v; };
 window.__lock = (a) => { window.__lockRel = a || null; };
 window.__near = (v) => { camera.near = v; camera.updateProjectionMatrix(); };
@@ -1797,6 +2114,7 @@ window.__ready = true;
     <button id="flap" class="btn rnd">رفرفة</button>
     <button id="dive" class="btn rnd">غطس</button>
     <button id="glide" class="btn rnd">تحليق</button>
+    <button id="strike" class="btn rnd">ضربة</button>
   </div>
 </div>
 <div id="start">
@@ -1804,7 +2122,7 @@ window.__ready = true;
     <div class="t">صقر الجيزة</div>
     <div class="s">طيران حر فوق هضبة الأهرامات</div>
     <button id="go">ابدأ</button>
-    <div class="hint">العصا: توجيه الصقر &nbsp;·&nbsp; رفرفة &nbsp;·&nbsp; غطس &nbsp;·&nbsp; تحليق</div>
+    <div class="hint">العصا: توجيه الصقر &nbsp;·&nbsp; رفرفة &nbsp;·&nbsp; غطس &nbsp;·&nbsp; تحليق &nbsp;·&nbsp; ضربة</div>
   </div>
 </div>
 <div id="rotate">
