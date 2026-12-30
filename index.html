@@ -2265,6 +2265,75 @@ function updateTargets(dt) {
 }
 
 
+/* ------------------------------------------------ motion blur (speed) */
+/* One extra fullscreen pass, only while the bird is actually fast or diving.
+   The scene renders into a target and a radial blur samples it toward the
+   screen centre, strongest at the edges, so a dive smears the ground and sky
+   without touching the HUD (the HUD is DOM, not WebGL). Below the threshold
+   the pass is skipped entirely and we render straight to the canvas, so a
+   normal glide costs exactly what it did before. */
+const MB = { rt: null, amt: 0, mat: null, scene: new THREE.Scene(),
+  cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), size: new THREE.Vector2() };
+MB.mat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uAmt: { value: 0 }, uAspect: { value: 1 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: [
+    'varying vec2 vUv; uniform sampler2D tSrc; uniform float uAmt; uniform float uAspect;',
+    'void main(){',
+    '  vec2 d = vec2((vUv.x - 0.5) * uAspect, vUv.y - 0.5);',
+    '  float r = length(d);',
+    '  vec2 dir = r > 1e-4 ? d / r : vec2(0.0);',
+    '  float k = uAmt * (0.18 + 0.82 * smoothstep(0.10, 0.85, r));',
+    '  vec3 acc = texture2D(tSrc, vUv).rgb;',
+    '  float wsum = 1.0;',
+    '  for (int i = 1; i <= 6; i++) {',
+    '    float s = float(i) / 6.0;',
+    '    float w = 1.0 - 0.55 * s;',
+    '    vec2 off = vec2(dir.x / uAspect, dir.y) * (k * s * 0.032);',
+    '    acc += texture2D(tSrc, vUv - off).rgb * w;',
+    '    wsum += w;',
+    '  }',
+    '  gl_FragColor = vec4(acc / wsum, 1.0);',
+    '  #include <colorspace_fragment>',
+    '}'
+  ].join('\n'),
+  depthTest: false, depthWrite: false
+});
+MB.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), MB.mat));
+
+function renderFrame() {
+  if (MB.amt < 0.004) {
+    if (renderer.getRenderTarget()) renderer.setRenderTarget(null);
+    renderer.render(scene, camera);
+    return;
+  }
+  renderer.getDrawingBufferSize(MB.size);
+  const w = Math.max(2, Math.round(MB.size.x * 0.55)), h = Math.max(2, Math.round(MB.size.y * 0.55));
+  if (!MB.rt || MB.rt.width !== w || MB.rt.height !== h) {
+    if (MB.rt) MB.rt.dispose();
+    MB.rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, stencilBuffer: false, samples: 4 });
+    MB.rt.texture.colorSpace = THREE.NoColorSpace;
+    MB.rt.texture.minFilter = THREE.LinearFilter;
+    MB.rt.texture.magFilter = THREE.LinearFilter;
+  }
+  renderer.setRenderTarget(MB.rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  MB.mat.uniforms.tSrc.value = MB.rt.texture;
+  MB.mat.uniforms.uAmt.value = MB.amt;
+  MB.mat.uniforms.uAspect.value = MB.size.x / MB.size.y;
+  renderer.render(MB.scene, MB.cam);
+}
+
+/* how much blur the current flight state asks for: speed above cruise plus a
+   dive kick, eased so it does not snap on and off */
+function updateBlur(dt) {
+  const spd01 = Math.min(1, Math.max(0, (G.speed - 30) / 34));
+  const want = G.started ? Math.min(0.85, spd01 * 0.62 + (IN.dive ? 0.34 : 0)) : 0;
+  MB.amt += (want - MB.amt) * Math.min(1, dt * 5.0);
+  if (MB.amt < 0.22) MB.amt = 0;   /* below this the pass costs more than it shows */
+}
+
 function resetFlight() {
   G.t = 0;
   G.pos.set(START.x, groundAt(START.x, START.z) + 245, START.z);
@@ -2272,7 +2341,7 @@ function resetFlight() {
   G.pitch = -0.02; G.roll = 0; G.speed = 26; G.lift = 0; G.flapCd = 0; G.flapT = 0;
   IN.tx = IN.ty = 0; IN.dive = IN.glide = false;
   updateRig(8);
-  renderer.render(scene, camera);
+  renderFrame();
 }
 
 function update(dt) {
@@ -2570,6 +2639,7 @@ function loop() {
   requestAnimationFrame(loop);
   const dt = Math.min(0.05, clock.getDelta());
   if (G.started && !window.__paused) { update(dt); updateHud(dt); }
+  updateBlur(dt);
   if (G.started && (++frameNo % 6) === 0) updateChunks(false);
   if ((frameNo & 1) === 0) updateReflection();
   if (!qProbe.done && G.started) {
@@ -2585,7 +2655,7 @@ function loop() {
     camera.lookAt(G.pos.x + (L[4] || 0), G.pos.y + (L[3] || 0), G.pos.z + (L[5] || 0));
     camera.updateMatrixWorld();
   }
-  renderer.render(scene, camera);
+  renderFrame();
 }
 
 document.getElementById('go').addEventListener('click', startGame);
@@ -2607,7 +2677,7 @@ document.getElementById('go').addEventListener('click', startGame);
 fit();
 resetFlight();
 updateChunks(true);
-renderer.render(scene, camera);
+renderFrame();
 renderer.shadowMap.autoUpdate = false;
 loop();
 
@@ -2652,11 +2722,12 @@ window.__goto = (x, z, agl, yaw, pitch) => {
   G.yaw = yaw; G.pitch = pitch === undefined ? -0.05 : pitch;
   G.speed = 22; G.roll = 0; G.lift = 0; G.flapT = 0;
   if (typeof camSnap === 'function') camSnap();
-  updateRig(8); updateChunks(true); updateHud(1); renderer.render(scene, camera);
+  updateRig(8); updateChunks(true); updateHud(1); renderFrame();
 };
-window.__step = (dt, n) => { for (let i = 0; i < n; i++) { update(dt); updateHud(dt); } updateChunks(true); renderer.render(scene, camera); };
-window.__set = (o) => { Object.assign(G, o); updateRig(0.016); updateChunks(true); renderer.render(scene, camera); };
-window.__cam = (m) => { G.camMode = m; updateRig(0.016); renderer.render(scene, camera); };
+window.__step = (dt, n) => { for (let i = 0; i < n; i++) { update(dt); updateHud(dt); } updateChunks(true); renderFrame(); };
+window.__blur = (v) => { MB.amt = v; renderFrame(); };
+window.__set = (o) => { Object.assign(G, o); updateRig(0.016); updateChunks(true); renderFrame(); };
+window.__cam = (m) => { G.camMode = m; updateRig(0.016); renderFrame(); };
 window.__state = () => ({ x: G.pos.x, y: G.pos.y, z: G.pos.z, agl: G.pos.y - groundAt(G.pos.x, G.pos.z),
   speed: G.speed, kmh: G.speed * 3.6, pitch: G.pitch, roll: G.roll, yaw: G.yaw, cam: G.camMode });
 window.__stats = () => {
@@ -2673,7 +2744,7 @@ window.__fps = (ms) => new Promise(res => {
   (function f() { n++; if (performance.now() - t0 < (ms || 3000)) requestAnimationFrame(f);
     else res(+(n / ((performance.now() - t0) / 1000)).toFixed(1)); })();
 });
-window.__resize = (w, h) => { renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.render(scene, camera); };
+window.__resize = (w, h) => { renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); renderFrame(); };
 window.__tallTower = () => {
   let best = null;
   scene.traverse(o => {
