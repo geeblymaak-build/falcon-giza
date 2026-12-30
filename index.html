@@ -279,10 +279,26 @@ void main(){
     col += sunT0 * shafts * uSunI * (0.014 + 0.040 * lowSun);
   }
 
+  /* warm haze in the sun's direction: keeps مغرب readable even when the sun
+     itself is off frame, which is where a player switching time will look */
+  {
+    float azc = max(dot(normalize(vec3(d.x, 0.0, d.z) + vec3(1e-5)),
+                        normalize(vec3(uSun.x, 0.0, uSun.z) + vec3(1e-5))), 0.0);
+    float hz = 1.0 - smoothstep(0.0, 0.34, d.y);
+    float lowSun2 = 1.0 - smoothstep(0.10, 0.60, uSun.y);
+    col += sunT0 * uSunI * vec3(1.0, 0.55, 0.26) * pow(azc, 5.0) * hz * (0.010 + 0.050 * lowSun2);
+  }
+
   /* night sky and the sun disc */
   col += vec3(0.008, 0.014, 0.032) * uNight;
   col += sunT0 * uSunI * 0.09 * pow(max(mu, 0.0), 900.0);
   col += sunT0 * 42.0 * smoothstep(0.99955, 0.99994, mu);
+
+  /* high sun: the horizon band clips to white and eats the desert edge and
+     the far blocks, so damp it while the sun is well up. At maghrib and night
+     highSun is 0 and the warm horizon stays as it was. */
+  float highSun = smoothstep(0.28, 0.80, uSun.y);
+  col *= 1.0 - 0.62 * highSun * (1.0 - smoothstep(0.0, 0.26, d.y));
 
   ${tm ? 'gl_FragColor = vec4(col,1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>' : 'gl_FragColor = vec4(col,1.0);'}
 }`;
@@ -313,7 +329,7 @@ let buildEnv = () => {};
 const sun = new THREE.DirectionalLight(0xffe2c2, 3.5);
 sun.position.copy(sunDir).multiplyScalar(6000);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(1536, 1536);
 const sc = sun.shadow.camera;
 sc.left = -1900; sc.right = 1900; sc.top = 1900; sc.bottom = -1900; sc.near = 2000; sc.far = 12000;
 sun.shadow.bias = -0.0006; sun.shadow.normalBias = 2.5;
@@ -322,6 +338,11 @@ sun.target.position.set(-250, 40, -350);
 scene.add(sun.target);
 const hemi = new THREE.HemisphereLight(0xbcd2ea, 0xd8bb92, 0.42);
 scene.add(hemi);
+/* cool blue-violet sky fill from the side away from the sun: desert shadow is
+   lit by the sky, not black, so the pyramid shadow reads as shade not a hole */
+const SHADOW_FILL = new THREE.DirectionalLight(0x9fb0d8, 0.0);
+SHADOW_FILL.position.set(-0.5, 0.75, -0.4).multiplyScalar(4000);
+scene.add(SHADOW_FILL);
 
 /* ------------------------------------------------------------ time of day
    One atmosphere model, two consumers: the sky shader integrates it per
@@ -365,7 +386,7 @@ function horizonColour(sd) {
   return out;
 }
 const TIMES = {
-  day:     { el: 46, az: 218, sunI: 4.0, expo: 0.80, hemi: 0.18, night: 0.0, fog: 0.92, fogD: 0.000030 },
+  day:     { el: 46, az: 218, sunI: 4.0, expo: 0.82, hemi: 0.34, night: 0.0, fog: 0.92, fogD: 0.000030 },
   maghrib: { el: 3.2, az: 252, sunI: 3.2, expo: 1.00, hemi: 0.30, night: 0.0, fog: 1.00, fogD: 0.000055 },
   night:   { el: -9, az: 252, sunI: 0.35, expo: 1.58, hemi: 0.29, night: 1.0, fog: 1.00, fogD: 0.000045 }
 };
@@ -383,8 +404,19 @@ function setTimeOfDay(name) {
   sun.position.copy(sunDir).multiplyScalar(6000);
   hemi.intensity = T.hemi;
   hemi.color.setRGB(0.40 + 0.38 * st[0], 0.42 + 0.32 * st[1], 0.34 + 0.26 * st[2]);
+  /* high sun: pull the sky ambient toward warm plaster bounce so facades stop
+     reading as one pale blue-grey box */
+  const hiSun = Math.max(0, Math.min(1, (Math.sin(el) - 0.15) / 0.55));
+  if (hiSun > 0) {
+    hemi.color.lerp(new THREE.Color(0.74, 0.65, 0.52), 0.85 * hiSun);
+    hemi.groundColor.setRGB(0.62 + 0.14 * st[0], 0.54 + 0.12 * st[1], 0.42 + 0.10 * st[2]);
+  }
+  SHADOW_FILL.intensity = 0.62 * hiSun;
+  SHADOW_FILL.position.copy(sunDir).multiplyScalar(-4200);
+  SHADOW_FILL.position.y = Math.abs(SHADOW_FILL.position.y) * 0.75 + 900;
   const hc = horizonColour(sunDir);
-  scene.fog.color.setRGB(hc[0] * T.fog, hc[1] * T.fog, hc[2] * T.fog);
+  const fw = name === 'day' ? [1.02, 0.98, 0.93] : [1, 1, 1];
+  scene.fog.color.setRGB(hc[0] * T.fog * fw[0], hc[1] * T.fog * fw[1], hc[2] * T.fog * fw[2]);
   scene.fog.density = T.fogD;
   renderer.toneMappingExposure = T.expo;
   buildEnv();
@@ -404,12 +436,25 @@ const MONU_MATS = [];
 
 /* --------------------------------------------------------------- assets */
 const meta = await (await fetch('meta.json')).json();
-const [tBuf, tex] = await Promise.all([
-  fetch('terrain.bin').then(r => r.arrayBuffer()),
-  new THREE.TextureLoader().loadAsync('terrain.jpg')
-]);
-tex.colorSpace = THREE.SRGBColorSpace;
-tex.anisotropy = 8;
+const tBuf = await fetch('terrain.bin').then(r => r.arrayBuffer());
+/* the ground texture streams in: a flat sand placeholder starts the game, and
+   the real terrain.jpg swaps into the same texture object when it lands, so a
+   slow or failing image never holds the splash screen */
+const tex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const g = c.getContext('2d');
+  g.fillStyle = '#c6ab84'; g.fillRect(0, 0, 4, 4);
+  g.fillStyle = '#bfa47d'; g.fillRect(0, 0, 2, 2); g.fillRect(2, 2, 2, 2);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+new THREE.TextureLoader().load('terrain.jpg', (real) => {
+  real.colorSpace = THREE.SRGBColorSpace;
+  real.anisotropy = 8;
+  tex.image = real.image;
+  tex.needsUpdate = true;
+}, undefined, () => { /* keep the placeholder sand */ });
 
 /* sand grain: a tiling greyscale noise used as a roughness map */
 const SAND_GRAIN = (() => {
@@ -720,6 +765,37 @@ const world = await (await fetch('world.json')).json();
 const houseBuf = await (await fetch('houses.bin')).arrayBuffer();
 const blockBuf = await (await fetch('blocks.bin')).arrayBuffer();
 const houseDV = new DataView(houseBuf), blockDV = new DataView(blockBuf);
+/* Cairo street palette: sand, beige and ochre plaster dominate, with grey
+   concrete and the odd dark roof. A district hash picks the family for a
+   ~110 m cell so a street shares a mood, and a per-building hash jitters
+   brightness and hue so a block never reads as one extrusion. */
+const CAIRO_PAL = [
+  [0.92, 0.79, 0.55],  /* warm sand */
+  [0.87, 0.73, 0.49],  /* beige */
+  [0.93, 0.70, 0.40],  /* ochre plaster */
+  [0.92, 0.82, 0.65],  /* pale limestone plaster */
+  [0.84, 0.76, 0.62],  /* grey-beige concrete */
+  [0.70, 0.65, 0.57],  /* grey concrete */
+  [0.50, 0.45, 0.39]   /* dark roof / old brick */
+];
+function cairoTone(C, x, z, hs, r, g, b) {
+  const cell = Math.abs(Math.sin(Math.floor(x / 110) * 12.9898 + Math.floor(z / 110) * 78.233) * 43758.5453) % 1;
+  const q = Math.abs(Math.sin(x * 3.71 + z * 9.13) * 23421.631) % 1;
+  let pick;
+  if (q < 0.055) pick = 5;
+  else if (q < 0.10) pick = 6;
+  else if (q < 0.20) pick = 4;
+  else pick = cell < 0.34 ? 0 : cell < 0.58 ? 1 : cell < 0.80 ? 2 : 3;
+  const p = CAIRO_PAL[pick];
+  const j = 0.88 + hs * 0.26;
+  const luma = 0.45 + 0.55 * (0.299 * r + 0.587 * g + 0.114 * b);
+  C.setRGB(
+    Math.pow(Math.min(1, p[0] * j * luma * (1 + (q - 0.5) * 0.07)), 1.9),
+    Math.pow(Math.min(1, p[1] * j * luma * (1 + (hs - 0.5) * 0.05)), 1.9),
+    Math.pow(Math.min(1, p[2] * j * luma * (1.02 + (q - 0.5) * 0.10)), 1.9)
+  );
+  return C;
+}
 const WB = world.extent;
 
 function houseGeo() {
@@ -917,7 +993,7 @@ function buildChunk(c) {
       mir.setColorAt(im2, C); im2++;
       continue;
     }
-    C.setRGB(Math.pow(r, 1.9), Math.pow(g, 1.9), Math.pow(b, 1.9));
+    cairoTone(C, x, z, hs, r, g, b);
     if (hs < 0.42) { conc.setMatrixAt(ic, M); conc.setColorAt(ic, C); ic++; }
     else { paint.setMatrixAt(ip, M); paint.setColorAt(ip, C); ip++; }
 
@@ -1015,9 +1091,10 @@ const farMesh = (() => {
   const C = new THREE.Color();
   for (let i = 0; i < FAR_N; i++) {
     const o = i * 29;
-    C.setRGB(Math.pow(blockDV.getUint8(o + 24) / 255, 1.9),
-             Math.pow(blockDV.getUint8(o + 25) / 255, 1.9),
-             Math.pow(blockDV.getUint8(o + 26) / 255, 1.9));
+    const bx = blockDV.getFloat32(o, true), bz = blockDV.getFloat32(o + 4, true);
+    const bh = Math.abs(Math.sin(bx * 12.9898 + bz * 78.233) * 43758.5453) % 1;
+    cairoTone(C, bx, bz, bh,
+      blockDV.getUint8(o + 24) / 255, blockDV.getUint8(o + 25) / 255, blockDV.getUint8(o + 26) / 255);
     im.setColorAt(i, C);
   }
   if (im.instanceColor) im.instanceColor.needsUpdate = true;
