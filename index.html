@@ -448,6 +448,7 @@ const heights = new Float32Array(tBuf);
       '#include <map_fragment>\n  { float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));\n    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(lum) * vec3(0.90, 0.93, 1.02), 0.80 * uNight);\n    diffuseColor.rgb *= 1.0 - 0.46 * uNight; }');
   };
   const ground = new THREE.Mesh(g, m);
+  ground.name = 'ground';
   ground.receiveShadow = true;
   scene.add(ground);
 }
@@ -486,6 +487,7 @@ async function loadChunks(manifestPath, mat, maxDist) {
     const g = geoFromBuffer(bufs[i], c.v);
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, mat);
+    m.name = mat === rMat ? 'road' : 'chunk';
     m.matrixAutoUpdate = false;
     m.receiveShadow = true;
     m.userData = { cx: c.cx, cz: c.cz, r: c.r, maxDist };
@@ -502,6 +504,7 @@ async function loadChunks(manifestPath, mat, maxDist) {
   const m = new THREE.MeshStandardMaterial({ color: 0x3d6b78, roughness: 0.09,
     metalness: 0.05, envMapIntensity: 1.0 });
   const w = new THREE.Mesh(g, m);
+  w.name = 'water';
   w.position.set((meta.extent.minx + meta.extent.maxx) / 2, wl, (meta.extent.minz + meta.extent.maxz) / 2);
   scene.add(w);
 }
@@ -827,7 +830,10 @@ const STONE = new THREE.MeshStandardMaterial({ color: 0xd7c19a, map: STONE_MAP,
 /* the Giza plateau monuments sit inside a kilometre of Khufu, and anything with
    a footprint wider than 80 m is a monument too, not an office block */
 MONU_MATS.push(STONE);
-const isMonument = (x, z, w, d) => (x * x + z * z) < 950 * 950 || (w > 80 && d > 80);
+/* the plateau monuments are the ones inside a kilometre of Khufu. The old
+   footprint clause swept in big city buildings, which then took the limestone
+   material and glowed as bright tan slabs at night. */
+const isMonument = (x, z, w, d) => (x * x + z * z) < 950 * 950;
 
 const TALL_MIN_H = 26.0;   /* ~8 storeys */
 
@@ -982,6 +988,7 @@ const farMesh = (() => {
   };
   FAR_MAT = mat;
   const im = new THREE.InstancedMesh(geo, mat, FAR_N);
+  im.name = 'far';
   const C = new THREE.Color();
   for (let i = 0; i < FAR_N; i++) {
     const o = i * 29;
@@ -2563,6 +2570,14 @@ window.__tallTower = () => {
     }
   });
   return best;
+};
+const __RAY = new THREE.Raycaster();
+window.__pick = (nx, ny) => {
+  __RAY.setFromCamera(new THREE.Vector2(nx, ny), camera);
+  const hits = __RAY.intersectObjects(scene.children, true);
+  return hits.slice(0, 4).map(h => ({ name: h.object.name || h.object.type,
+    mat: h.object.material && (h.object.material.name || h.object.material.type),
+    d: Math.round(h.distance), p: [Math.round(h.point.x), Math.round(h.point.y), Math.round(h.point.z)] }));
 };
 window.__farwin = () => ({ n: FARWIN.count, vis: FARWIN.pts.visible, op: FARWIN.mat.opacity });
 window.__lamps = () => (lampMesh ? { n: lampMesh.count, vis: lampMesh.visible, e: LAMP_MAT.emissiveIntensity, w: WIN_LIT.value } : null);
