@@ -469,6 +469,16 @@ const rMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7
    road material picks up a warm emissive term at night instead of 4,000 lights. */
 rMat.emissive = new THREE.Color(0x6b3f16);
 rMat.emissiveIntensity = 0;
+/* the road glow has to fall off with camera distance and altitude: at 320 m a
+   uniform emissive turned the whole network into orange ribbons, and a big open
+   paved area read as a lit plaza floating in the dark. */
+const ROAD_K = { value: 1 };
+rMat.onBeforeCompile = (sh) => {
+  sh.uniforms.uRoadK = ROAD_K;
+  sh.fragmentShader = 'uniform float uRoadK;\n' + sh.fragmentShader;
+  sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>',
+    '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= uRoadK * smoothstep(2400.0, 240.0, length(vViewPosition));');
+};
 async function loadChunks(manifestPath, mat, maxDist) {
   const man = await (await fetch(manifestPath)).json();
   const bufs = await Promise.all(man.chunks.map(c => fetch(c.f).then(r => r.arrayBuffer())));
@@ -1218,8 +1228,11 @@ function updateCityLights() {
   WIN_LIT.value = e * 1.6 + nb * 1.5;
   LAMP_MAT.emissiveIntensity = e * 3.6 + nb * 1.2;
   GLOW_MAT.opacity = Math.min(0.42, e * 0.34 + nb * 0.08);
-  rMat.emissiveIntensity = e * 0.55 + nb * 2.05;
+  rMat.emissiveIntensity = e * 0.40 + nb * 1.10;
   GROUND_NIGHT.value = e * 0.25 + nb * 1.0;
+  /* the closer the camera is to the ground, the more the tarmac sheen shows */
+  const alt = Math.max(0, camera.position.y - groundAt(camera.position.x, camera.position.z));
+  ROAD_K.value = 1 / (1 + alt / 130);
   FARWIN.mat.opacity = e * 0.45 + nb * 0.95;
   FARWIN.pts.visible = FARWIN.mat.opacity > 0.02;
   /* at night the facades stop being lit by the sky and go dark, so the windows
