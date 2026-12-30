@@ -114,6 +114,9 @@ canvas{display:block;position:fixed;left:0;top:0}
   font-family:var(--font);color:#fff;direction:rtl;text-align:center;
   padding:calc(24px + var(--st)) calc(24px + var(--sr)) calc(24px + var(--sb)) calc(24px + var(--sl))}
 @media (orientation:portrait){#rotate{display:flex}}
+body.playAnyway #rotate{display:none!important}
+#rotate button{margin-top:clamp(14px,3vmin,26px);font-family:inherit;font-size:clamp(14px,2.6vmin,19px);
+  font-weight:700;color:#20180d;background:#e9d9b6;border:0;border-radius:999px;padding:12px 30px;cursor:pointer}
 #rotate .box{display:flex;flex-direction:column;align-items:center;gap:clamp(14px,3vmin,26px)}
 #rotate .ph{width:clamp(64px,17vmin,104px);height:clamp(64px,17vmin,104px);
   animation:tilt 2.6s ease-in-out infinite}
@@ -150,7 +153,11 @@ function fit() {
   camera.updateProjectionMatrix();
   sizeReflection(w, h);
 }
+/* these two are filled in further down, but fit() can run before that (the
+   module awaits assets), so they are hoisted and guarded rather than consts. */
+var REFL = null, MIRROR_U = null;
 function sizeReflection(w, h) {
+  if (!REFL || !MIRROR_U) return;
   const rw = Math.max(2, Math.round(w * 0.5)), rh = Math.max(2, Math.round(h * 0.5));
   if (REFL.rt && REFL.rt.width === rw && REFL.rt.height === rh) return;
   if (REFL.rt) REFL.rt.dispose();
@@ -774,9 +781,9 @@ const WINGEO = new THREE.PlaneGeometry(1, 1);
 /* ---------------------------------------------------- mirror glass (towers)
    Tall buildings are one material: metal, near-zero roughness, strong
    environment response, plus a real reflection of what is on screen. */
-const REFL = { rt: null, cam: new THREE.PerspectiveCamera(50, 1, 1, 40000),
+REFL = { rt: null, cam: new THREE.PerspectiveCamera(50, 1, 1, 40000),
   enabled: true, w: 2, h: 2, strength: 0 };
-const MIRROR_U = { tRefl: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
+MIRROR_U = { tRefl: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
   uReflW: { value: 0 } };
 /* curtain-wall banding: fine horizontal mullions so a mirror tower reads as a
    glass tower and not a coloured slab */
@@ -1087,7 +1094,7 @@ const TALL = [];
 const _rp = new THREE.Vector3(), _rn = new THREE.Vector3(), _rt = new THREE.Vector3();
 let reflFrame = 0;
 function updateReflection() {
-  if (!REFL.rt || !REFL.enabled) { MIRROR_U.uReflW.value = 0; return; }
+  if (!REFL || !REFL.rt || !REFL.enabled) { MIRROR_U.uReflW.value = 0; return; }
   /* nearest mirror tower in front of the camera and close enough to matter */
   let best = null, bestD = 1500 * 1500;
   const cp = camera.position;
@@ -2425,11 +2432,11 @@ document.getElementById('camBtn').addEventListener('click', e => {
 
 const refBtn = document.getElementById('refBtn');
 function setReflections(on) {
-  REFL.enabled = on;
+  if (REFL) REFL.enabled = on;
   refBtn.classList.toggle('on', on);
   if (!on) MIRROR_U.uReflW.value = 0;
 }
-refBtn.addEventListener('click', e => { e.preventDefault(); setReflections(!REFL.enabled); });
+refBtn.addEventListener('click', e => { e.preventDefault(); setReflections(!(REFL && REFL.enabled)); });
 if (P.get('ref') === '0') setReflections(false);
 
 addEventListener('keydown', e => {
@@ -2489,6 +2496,21 @@ function loop() {
 }
 
 document.getElementById('go').addEventListener('click', startGame);
+{
+  const rotGo = document.getElementById('rotGo');
+  if (rotGo) rotGo.addEventListener('click', e => {
+    e.preventDefault();
+    document.body.classList.add('playAnyway');
+    fit(); setTimeout(fit, 180);
+  });
+  addEventListener('keydown', e => {
+    if (G.started) return;
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+      e.preventDefault();
+      startGame();
+    }
+  });
+}
 fit();
 resetFlight();
 updateChunks(true);
@@ -2523,6 +2545,7 @@ window.__targetAhead = (d) => {
   return { x: o.p.x, y: o.p.y, z: o.p.z, hit: o.hit };
 };
 window.__targetState = () => tgt.map(o => ({ hit: o.hit, t: o.t }));
+window.__started = () => G.started;
 window.__pause = (v) => { window.__paused = !!v; };
 window.__lock = (a) => { window.__lockRel = a || null; };
 window.__camState = () => ({ yaw: CAM.yaw, pitch: CAM.pitch, dist: CAM.dist, lx: CAM.lx, ly: CAM.ly,
@@ -2631,7 +2654,8 @@ window.__ready = true;
       <line x1="27" y1="53" x2="37" y2="53"/>
     </svg>
     <div class="rt">لف الموبايل بالعرض</div>
-    <div class="rs">اللعبة محتاجة الشاشة أفقية</div>
+    <div class="rs">اللعبة أحسن في الوضع الأفقي</div>
+    <button id="rotGo">العب كذا</button>
   </div>
 </div>
 </body>
