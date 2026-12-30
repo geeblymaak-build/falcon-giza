@@ -408,8 +408,8 @@ function setTimeOfDay(name) {
      reading as one pale blue-grey box */
   const hiSun = Math.max(0, Math.min(1, (Math.sin(el) - 0.15) / 0.55));
   if (hiSun > 0) {
-    hemi.color.lerp(new THREE.Color(0.74, 0.65, 0.52), 0.85 * hiSun);
-    hemi.groundColor.setRGB(0.62 + 0.14 * st[0], 0.54 + 0.12 * st[1], 0.42 + 0.10 * st[2]);
+    hemi.color.lerp(new THREE.Color(0.78, 0.72, 0.62), 0.45 * hiSun);
+    hemi.groundColor.setRGB(0.68 + 0.12 * st[0], 0.62 + 0.10 * st[1], 0.52 + 0.08 * st[2]);
   }
   SHADOW_FILL.intensity = 0.62 * hiSun;
   SHADOW_FILL.position.copy(sunDir).multiplyScalar(-4200);
@@ -787,12 +787,16 @@ function cairoTone(C, x, z, hs, r, g, b) {
   else if (q < 0.20) pick = 4;
   else pick = cell < 0.34 ? 0 : cell < 0.58 ? 1 : cell < 0.80 ? 2 : 3;
   const p = CAIRO_PAL[pick];
+  /* chalky plaster: pull each tone a quarter of the way toward its own
+     luminance, so nothing reads as saturated brown or blue at 100 m */
+  const lum = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+  const p0 = p[0] + (lum - p[0]) * 0.28, p1 = p[1] + (lum - p[1]) * 0.28, p2 = p[2] + (lum - p[2]) * 0.28;
   const j = 0.88 + hs * 0.26;
   const luma = 0.45 + 0.55 * (0.299 * r + 0.587 * g + 0.114 * b);
   C.setRGB(
-    Math.pow(Math.min(1, p[0] * j * luma * (1 + (q - 0.5) * 0.07)), 1.9),
-    Math.pow(Math.min(1, p[1] * j * luma * (1 + (hs - 0.5) * 0.05)), 1.9),
-    Math.pow(Math.min(1, p[2] * j * luma * (1.02 + (q - 0.5) * 0.10)), 1.9)
+    Math.pow(Math.min(1, p0 * j * luma * (1 + (q - 0.5) * 0.07)), 1.9),
+    Math.pow(Math.min(1, p1 * j * luma * (1 + (hs - 0.5) * 0.05)), 1.9),
+    Math.pow(Math.min(1, p2 * j * luma * (1.02 + (q - 0.5) * 0.10)), 1.9)
   );
   return C;
 }
@@ -859,7 +863,7 @@ const WIN_ROUGH = (() => {
 })();
 const WIN_LIT = { value: 0 };
 const GLASS = new THREE.MeshStandardMaterial({ map: WIN_MAP, roughnessMap: WIN_ROUGH,
-  roughness: 1.0, metalness: 0.92, envMapIntensity: 2.6, color: 0xffffff });
+  roughness: 0.55, metalness: 0.45, envMapIntensity: 0.85, color: 0x39424b });
 /* each pane carries its own tint in the instance colour; the shader adds it as
    emission, scaled by how far the sun has dropped. No extra draw call. */
 GLASS.onBeforeCompile = (sh) => {
@@ -892,8 +896,8 @@ const MIRROR_MAP = (() => {
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4; return t;
 })();
-const MIRROR = new THREE.MeshStandardMaterial({ color: 0x93a8ba, map: MIRROR_MAP,
-  metalness: 1.0, roughness: 0.10, envMapIntensity: 2.4 });
+const MIRROR = new THREE.MeshStandardMaterial({ color: 0x8d97a0, map: MIRROR_MAP,
+  metalness: 0.85, roughness: 0.18, envMapIntensity: 1.3 });
 MIRROR.onBeforeCompile = (sh) => {
   sh.uniforms.tRefl = MIRROR_U.tRefl;
   sh.uniforms.uRes = MIRROR_U.uRes;
@@ -953,7 +957,7 @@ function buildChunk(c) {
     const dd = houseDV.getFloat32(o + 16, true);
     const hs = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
     if (isMonument(x, z, w, dd)) { nStone++; continue; }
-    if (h >= TALL_MIN_H) { nMirror++; continue; }
+    if (h >= TALL_MIN_H && w * dd >= 420) { nMirror++; continue; }
     if (hs < 0.42) nConc++; else nPaint++;
     const st = Math.max(1, Math.min(4, Math.round(h / 3.3)));
     nWin += st * (w > 11 ? 2 : 1) * 2;
@@ -986,10 +990,10 @@ function buildChunk(c) {
       stn.setColorAt(ist, C); ist++;
       continue;
     }
-    if (h >= TALL_MIN_H) {
+    if (h >= TALL_MIN_H && w * d >= 420) {
       mir.setMatrixAt(im2, M);
       const sh2 = Math.min(1, 0.55 + h / 260);
-      C.setRGB(0.62 * sh2 + 0.12, 0.70 * sh2 + 0.14, 0.80 * sh2 + 0.16);
+      C.setRGB(0.50 * sh2 + 0.24, 0.53 * sh2 + 0.25, 0.57 * sh2 + 0.27);
       mir.setColorAt(im2, C); im2++;
       continue;
     }
@@ -1002,7 +1006,7 @@ function buildChunk(c) {
       const st = Math.max(1, Math.min(4, Math.round(h / 3.3)));
       const sh = h / st;
       const cols = w > 11 ? 2 : 1;
-      const ww = Math.min(1.95, sh * 0.58), wh = Math.min(1.75, sh * 0.55);
+      const ww = Math.min(1.35, sh * 0.44), wh = Math.min(1.25, sh * 0.42);
       const ca = Math.cos(yaw), sa = Math.sin(yaw);
       for (let si = 0; si < st; si++) {
         const wy = fl - 0.6 + si * sh + sh * 0.60;
@@ -2084,6 +2088,11 @@ function camSnap() {
   cv.addEventListener('pointercancel', end);
 }
 const tmpBack = new THREE.Vector3(), tmpFwd = new THREE.Vector3(), tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+/* attitude state for the bird: the quaternion is the truth, the Euler above is
+   only the target it is driven toward */
+const ATT = new THREE.Quaternion();
+const _attQ = new THREE.Quaternion();
+const _attE = new THREE.Euler(0, 0, 0, 'YXZ');
 
 /* ------------------------------------------------------- wing strike
    A short anticipation, a fast sweep with the tip solved to a point in front
@@ -2351,10 +2360,10 @@ function update(dt) {
   const turn = IN.tx;
   G.yaw -= turn * (1.05 + 0.30 * Math.min(1, G.speed / 40)) * dt;
   let tp = IN.ty * 0.52;
-  if (IN.dive) tp = -0.72;
+  if (IN.dive) tp = -1.15;
   else if (IN.glide) tp = -0.05;
   G.pitch += (tp - G.pitch) * Math.min(1, 5.0 * dt);
-  G.roll += ((-turn * 0.62) - G.roll) * Math.min(1, 4.2 * dt);
+  G.roll += ((-turn * 0.92) - G.roll) * Math.min(1, 4.2 * dt);
 
   /* --- flap --- */
   G.flapCd = Math.max(0, G.flapCd - dt);
@@ -2406,7 +2415,15 @@ function updateRig(dt) {
   tmpFwd.set(-Math.sin(G.yaw) * cp, Math.sin(G.pitch), -Math.cos(G.yaw) * cp);
 
   RIG.bird.position.copy(G.pos);
-  RIG.bird.rotation.set(G.pitch, G.yaw, G.roll);
+  /* attitude: a quaternion slerped toward the target orientation instead of a
+     raw Euler set, so the bird stays continuous when pitch or roll pass 90 deg
+     and a hard bank cannot snap through gimbal lock. The Euler is only the
+     target; the visible attitude is integrated, which is what lets a steep
+     dive with a deep bank read correctly from any angle. */
+  _attE.set(G.pitch, G.yaw, G.roll, 'YXZ');
+  _attQ.setFromEuler(_attE);
+  if (dt > 0 && dt < 0.5) ATT.slerp(_attQ, Math.min(1, dt * 14)); else ATT.copy(_attQ);
+  RIG.bird.quaternion.copy(ATT);
 
   /* wing animation */
   let a;
