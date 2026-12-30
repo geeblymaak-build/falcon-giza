@@ -263,6 +263,22 @@ void main(){
   col += vec3(0.072, 0.140, 0.300) * dayF * (0.42 + 0.58 * smoothstep(-0.05, 0.70, d.y));
   col += vec3(0.430, 0.180, 0.062) * dayF * (0.34 + 0.66 * (1.0 - smoothstep(0.06, 0.55, uSun.y))) * pow(1.0 - smoothstep(-0.02, 0.26, d.y), 2.6);
 
+  /* god rays: soft shafts radiating from the sun, built from the angle around
+     the sun axis so they cost nothing beyond a few trig ops in the sky shader */
+  {
+    vec3 t1 = normalize(cross(uSun, vec3(0.0, 1.0, 0.0)));
+    vec3 t2 = cross(uSun, t1);
+    float phi = atan(dot(d, t2), dot(d, t1));
+    float r1 = sin(phi * 7.0) * 0.5 + 0.5;
+    float r2 = sin(phi * 17.0 + 1.7) * 0.5 + 0.5;
+    float r3 = sin(phi * 31.0 + 4.1) * 0.5 + 0.5;
+    float shafts = pow(max(mu, 0.0), 11.0) * (0.45 + 0.55 * r1 * r1) * (0.70 + 0.30 * r2) * (0.85 + 0.15 * r3);
+    /* real shafts sit low in the haze: they do not reach the zenith */
+    shafts *= 1.0 - smoothstep(0.05, 0.42, d.y);
+    float lowSun = 1.0 - smoothstep(0.10, 0.55, uSun.y);
+    col += sunT0 * shafts * uSunI * (0.014 + 0.040 * lowSun);
+  }
+
   /* night sky and the sun disc */
   col += vec3(0.008, 0.014, 0.032) * uNight;
   col += sunT0 * uSunI * 0.09 * pow(max(mu, 0.0), 900.0);
@@ -2595,11 +2611,14 @@ window.__tallTower = () => {
   return best;
 };
 const __RAY = new THREE.Raycaster();
+window.__scene = scene;
 window.__pick = (nx, ny) => {
   __RAY.setFromCamera(new THREE.Vector2(nx, ny), camera);
   const hits = __RAY.intersectObjects(scene.children, true);
   return hits.slice(0, 4).map(h => ({ name: h.object.name || h.object.type,
     mat: h.object.material && (h.object.material.name || h.object.material.type),
+    inst: !!(h.object.instanceColor), vcol: !!(h.object.geometry && h.object.geometry.attributes.color),
+    mcol: h.object.material && h.object.material.color ? h.object.material.color.getHexString() : null,
     d: Math.round(h.distance), p: [Math.round(h.point.x), Math.round(h.point.y), Math.round(h.point.z)] }));
 };
 window.__farwin = () => ({ n: FARWIN.count, vis: FARWIN.pts.visible, op: FARWIN.mat.opacity });
