@@ -936,7 +936,12 @@ MONU_MATS.push(STONE);
 /* the plateau monuments are the ones inside a kilometre of Khufu. The old
    footprint clause swept in big city buildings, which then took the limestone
    material and glowed as bright tan slabs at night. */
-const isMonument = (x, z, w, d) => (x * x + z * z) < 950 * 950;
+/* Monuments are the plateau's own stone: the pyramids, the Sphinx and the
+   mastaba fields. Being near the pyramids is not enough, or every house inside
+   the radius gets the limestone material and reads as a giant pale slab with
+   course banding. A monument here also has to be big in plan: a pyramid is
+   ~230 m square, the Sphinx enclosure ~60 x 20, a house is 8 to 20 m across. */
+const isMonument = (x, z, w, d) => (x * x + z * z) < 950 * 950 && w * d > 1500;
 
 const TALL_MIN_H = 26.0;   /* ~8 storeys */
 
